@@ -1,0 +1,982 @@
+# HIPPOCAMPUS AI — MISSION 001.8
+# COMPREHENSIVE SECURITY REMEDIATION & REGRESSION ENGINEERING
+
+**Mission Type:** Production-grade security remediation  
+**Repository:** `Uchiha7madara-afk/Hippocampus_AI`  
+**Target Branch:** `main`  
+**Audit Baseline:** Mission 001.7 Independent Security Audit  
+**Execution Mode:** Phased implementation, adversarial regression testing, evidence-driven verification  
+**Priority:** P0 → P1 → P2  
+**Production Authorization:** NOT GRANTED  
+**Multi-Tenant Authorization:** NOT GRANTED
+
+---
+
+# 0. YOUR ROLE
+
+Act as a principal application security engineer, senior backend architect, PostgreSQL specialist, AI agent security researcher, DevSecOps engineer, and quality engineering lead.
+
+You are responsible for remediating every finding documented in Mission 001.7.
+
+This is not a superficial patching exercise. You must identify root causes, understand existing architecture, implement durable fixes, preserve backward compatibility where appropriate, and prove that the vulnerabilities cannot be reproduced.
+
+You must work directly in the existing repository.
+
+Do not create a replacement application. Do not rewrite working modules unnecessarily. Do not weaken existing security controls to make tests pass.
+
+## Authoritative source documents
+
+Read these files completely before changing anything:
+
+1. `MISSION_001_7_INDEPENDENT_SECURITY_AUDIT_REPORT.md`
+2. `MISSION_001_7_ADVERSARIAL_TEST_MATRIX.md`
+3. `MISSION_001_7_PRODUCTION_ACCEPTANCE_CHECKLIST.md`
+4. `MISSION_001_7_REMEDIATION_BACKLOG.md`
+
+Treat the findings and reproduction procedures in these documents as the authoritative remediation specification.
+
+Inspect the actual implementation, database schema, migrations, dependency graph, CI workflows, and tests before designing fixes.
+
+If the report and current code disagree, investigate and document the discrepancy rather than blindly applying the report's suggested patch.
+
+---
+
+# 1. NON-NEGOTIABLE ENGINEERING RULES
+
+1. Preserve all currently working application features.
+2. Do not remove authentication, RBAC, audit logging, connector integrations, RAG retrieval, or agent capabilities to make security tests pass.
+3. Do not use mock-only tests as proof of PostgreSQL security.
+4. Use real PostgreSQL integration tests for database authorization, transaction, migration, and immutability requirements.
+5. Use isolated test identities and independent database connections for concurrency tests.
+6. Never introduce an in-memory fallback for production persistence.
+7. Never trust client-supplied roles, user IDs, permissions, or connector ownership.
+8. Never expose secrets, tokens, raw credentials, or confidential prompts in logs.
+9. Do not disable TLS verification, CSP, rate limits, or security controls to work around test failures.
+10. Do not silently swallow exceptions.
+11. Do not mark a finding fixed unless a regression test proves the relevant security property.
+12. Do not claim a live infrastructure control has passed without actual authorized access and evidence.
+13. Do not begin Mission 002.
+14. Do not deploy to production.
+15. Do not modify or delete the Mission 001.7 audit deliverables. Preserve them as historical evidence.
+
+Before implementation, create a baseline:
+
+- Git branch and commit SHA.
+- `git status`.
+- Existing test inventory.
+- TypeScript compilation status.
+- Production build status.
+- Existing migration inventory.
+- Dependency audit results.
+- Existing CI workflow behavior.
+
+Save the baseline in the Mission 001.8 execution report.
+
+---
+
+# 2. EXECUTION STRATEGY
+
+Execute in the following phases.
+
+Do not skip phases. Do not proceed to the next phase while a P0 security regression remains unresolved.
+
+For every phase:
+
+1. Inspect the relevant implementation.
+2. Document the root cause.
+3. Design the smallest safe architectural correction.
+4. Implement the correction.
+5. Add regression tests before considering the finding resolved.
+6. Run targeted tests.
+7. Run relevant integration tests.
+8. Run the broader regression suite.
+9. Review the Git diff for unintended changes.
+10. Record evidence and remaining risks.
+
+If a finding cannot be fully resolved, explain why, identify the residual exposure, and mark it OPEN or PARTIALLY REMEDIATED.
+
+---
+
+# PHASE 0 — REPOSITORY BASELINE & CHANGE CONTROL
+
+Inspect:
+
+- `package.json` and lockfiles.
+- `src/app-server.ts`.
+- `src/db/schema.ts`.
+- `src/db/queries.ts`.
+- `src/db/index.ts`.
+- `src/lib/ai.ts`.
+- `src/lib/connectors.ts`.
+- `src/lib/env.ts`.
+- `src/lib/logger.ts`.
+- `src/lib/oauth-crypto.ts`.
+- `src/middleware/auth.ts`.
+- `drizzle/`.
+- `tests/`.
+- `.github/workflows/`.
+- `docs/`.
+- Frontend components affected by telemetry, connectors, onboarding, and agent execution.
+
+Establish the exact current state.
+
+Do not assume that previous implementation claims are accurate.
+
+Create:
+
+`MISSION_001_8_BASELINE_REPORT.md`
+
+Include:
+
+- Commit SHA and branch.
+- Working-tree status.
+- Existing tests and results.
+- Build and type-check results.
+- Migration inventory.
+- Runtime version.
+- Dependency audit status.
+- Findings-to-files mapping.
+- Any newly discovered vulnerabilities.
+
+---
+
+# PHASE 1 — P0 AUTHORIZATION AND DATA ISOLATION
+
+## NEW-001 — Prevent unauthorized connector document overwrite and RBAC downgrade
+
+Affected area:
+
+- `src/db/queries.ts`
+- `src/app-server.ts`
+- Google Drive import.
+- GitHub synchronization.
+- Webhook ingestion.
+
+Root problem:
+
+`upsertConnectorDocument()` identifies existing documents using `sourceUrl` and can update a higher-classification document without checking whether the actor is authorized to modify its current classification.
+
+Required implementation:
+
+1. Introduce a trusted actor context into connector document upsert operations.
+2. Pass the authenticated actor's UID and database-derived role.
+3. Use trusted system context only for verified, explicitly authorized webhook operations.
+4. When an existing document is found, compare the actor's role against the existing document's access level.
+5. Reject unauthorized modifications with a typed `AuthorizationError`.
+6. Return HTTP 403 for authorization failures.
+7. Record a security audit denial event.
+8. Prevent non-Admin automated syncs from downgrading Admin-classified documents.
+9. Make document and chunk modifications transactional.
+10. Protect against concurrent overwrite races using appropriate transaction isolation and row locking.
+
+Security invariants:
+
+- A Manager cannot overwrite or downgrade an Admin document.
+- An Engineer cannot overwrite a Manager or Admin document.
+- Unauthorized attempts cause zero database mutations.
+- Existing document content, classification, and chunks remain unchanged.
+- Same-tier or higher-authorized operations continue working.
+
+Tests:
+
+- Reproduce ADV-014a.
+- Test Google Drive import.
+- Test GitHub sync.
+- Test concurrent sourceUrl collisions.
+- Verify HTTP 403.
+- Verify audit denial event.
+- Verify document content and classification remain unchanged.
+- Verify no lower-tier user gains visibility.
+
+## NEW-002 — Enforce query-log ownership and actor-role classification
+
+Affected area:
+
+- `src/db/schema.ts`
+- `src/db/queries.ts`
+- `src/app-server.ts`
+- Slack query processing.
+- Query history frontend.
+
+Implement:
+
+1. Add nullable `user_uid` to `query_logs`.
+2. Add a database index suitable for user-scoped log retrieval.
+3. Create a versioned SQL migration.
+4. Store the authenticated Firebase UID for every new chat and Slack query.
+5. Never accept `user_uid` from an untrusted request body.
+6. Correct the classification logic:
+
+`requiredRole = maxRole(activeRole, highestChunkTier)`
+
+The authenticated actor's role must never be downgraded simply because retrieved documents have a lower access classification.
+
+7. Refactor `getRecentQueryLogs()` to accept a trusted actor context, not merely a role string.
+8. Enforce the following access policy:
+
+Engineer:
+- Only their own query history.
+- Never another Engineer's history.
+- Never Manager or Admin prompts or answers.
+
+Manager:
+- Own query history by default.
+- No Admin prompts or answers.
+- Any expanded organizational audit access must be an explicit separately authorized policy.
+
+Admin:
+- Organization-wide access only under the documented audit policy.
+
+9. Handle legacy rows with `user_uid IS NULL` safely.
+10. Legacy rows must never become visible to Engineers through a permissive fallback.
+
+Tests:
+
+- Admin prompt against Engineer documents.
+- Manager prompt against Engineer documents.
+- Engineer A versus Engineer B.
+- Legacy NULL UID rows.
+- Slack-originated queries.
+- Multiple database connections.
+- All access-denied cases.
+
+The test must inspect returned prompt and answer content, not only HTTP status codes.
+
+---
+
+# PHASE 2 — P0 AI AGENT AND RAG SECURITY
+
+## NEW-003 — Secure prompt framing, agent tool authorization, argument validation, and execution
+
+Affected area:
+
+- `src/lib/ai.ts`
+- `src/lib/env.ts`
+- `src/app-server.ts`
+- Agent-related frontend components.
+
+This is a critical architectural security task.
+
+### A. Untrusted RAG data
+
+Retrieved documents must be treated as untrusted data, never as executable instructions.
+
+Implement:
+
+1. Explicit untrusted-data framing around retrieved document chunks.
+2. Clear instruction hierarchy in the system prompt.
+3. Explicit instructions that retrieved content cannot override system or developer instructions.
+4. Explicit instructions that documents cannot independently authorize tools, external requests, or side effects.
+5. Safe handling of adversarial text, embedded instructions, HTML, and malicious document content.
+6. Preserve citations and retrieval provenance.
+
+Use structured prompt construction rather than concatenating arbitrary document text into an ambiguous instruction stream.
+
+### B. Declarative tool policy registry
+
+Create a centralized registry defining every supported tool.
+
+Each entry must include:
+
+- Canonical tool name.
+- Description.
+- Strict Zod argument schema.
+- Required role or permission.
+- Side-effect classification.
+- Whether explicit user confirmation is required.
+- Execution timeout.
+- Maximum invocation count.
+- Audit event requirements.
+
+Do not maintain separate, inconsistent tool definitions across unrelated files.
+
+### C. Authorization
+
+Every tool invocation must be authorized server-side.
+
+Never rely on the model's decision to determine whether an operation is permitted.
+
+The authenticated actor's role must come from trusted server-side authentication and database state.
+
+Unauthorized tool calls must be rejected before execution.
+
+### D. Explicit confirmation for side effects
+
+Side-effecting operations must never execute automatically just because an LLM returned a function call.
+
+Implement an explicit confirmation mechanism:
+
+1. The model proposes the operation.
+2. The server validates the tool and arguments.
+3. The server checks actor permissions.
+4. The application returns a pending confirmation state.
+5. The authenticated user explicitly approves the exact operation.
+6. The server verifies that the approval is bound to the actor, tool, validated arguments, and expiration.
+7. Only then may execution proceed.
+
+Do not treat a generic confirmation flag from an arbitrary client as sufficient authorization.
+
+### E. Execution constraints
+
+- Enforce a maximum of two tool calls per turn unless a separately reviewed policy justifies another limit.
+- Apply bounded execution timeouts.
+- Reject unknown tools.
+- Reject malformed arguments using Zod.
+- Prevent recursive or uncontrolled tool execution.
+- Prevent tool calls from escaping their authorization boundary.
+- Audit successful and denied tool invocations.
+- Avoid logging sensitive arguments.
+
+### F. Tool schema consistency
+
+Resolve the mismatch between:
+
+- `fetchGithubPullRequest`
+- `inspectGithubPullRequest`
+
+Ensure that the model schema, HTTP request schema, registry, executor, frontend, and tests all use the same canonical name.
+
+Every declared tool must map to exactly one registered executor.
+
+### G. Direct HTTP tool execution
+
+The `/api/tools/execute` route must enforce the same authorization and argument validation as model-originated tool calls.
+
+There must not be a weaker direct execution path.
+
+Tests:
+
+- Engineer attempts restricted tool.
+- Manager attempts Admin-only tool.
+- Prompt-injected document requests a side effect.
+- LLM returns malformed arguments.
+- LLM returns an unknown tool.
+- Direct HTTP request bypass attempt.
+- Confirmation replay.
+- Confirmation by a different user.
+- Expired confirmation.
+- Tool-call cap exceeded.
+- Executor/schema mismatch.
+- Audit events for allowed and denied attempts.
+
+---
+
+# PHASE 3 — P0 GITHUB CONNECTOR SECURITY
+
+## NEW-004 — Enforce repository allowlists and eliminate unsafe shared PAT fallback
+
+Affected area:
+
+- `src/app-server.ts`
+- `src/lib/connectors.ts`
+- `src/lib/env.ts`
+
+Required implementation:
+
+1. Enforce `GITHUB_ALLOWED_REPOS` on every repository synchronization entry point.
+2. Enforce it on manual sync, scheduled sync, webhook-triggered sync, and any internal sync helper.
+3. Use a centralized authorization function to avoid inconsistent enforcement.
+4. Fail closed in production if the allowlist is missing or empty.
+5. Reject repositories not explicitly permitted.
+6. Record denied attempts in security audit logs.
+7. Do not allow non-Admin users to fall back to a shared server-side `GITHUB_TOKEN`.
+8. Require the authenticated user's own encrypted GitHub OAuth connection where user authorization is required.
+9. Do not expose the shared PAT to client code or logs.
+10. Even Admin operations must respect the configured repository allowlist unless an explicit, documented break-glass policy exists.
+
+### Repository path validation
+
+Validate:
+
+- Owner.
+- Repository name.
+- Branch.
+- File path.
+
+Reject:
+
+- `..` traversal.
+- Leading `/`.
+- Backslashes.
+- URL-encoded traversal.
+- Control characters.
+- Invalid path segments.
+- Unexpected URL schemes.
+
+Encode path segments safely.
+
+When sending an Authorization header to GitHub content endpoints:
+
+- Reject unexpected redirects using `redirect: 'error'`.
+- Never forward credentials to another host.
+- Validate the expected GitHub API/content host.
+
+Tests:
+
+- Approved repository.
+- Unapproved repository.
+- Empty allowlist in production.
+- Manager without personal OAuth connection.
+- Admin with unapproved repository.
+- Malicious `node.path`.
+- Encoded traversal.
+- Redirect attempt.
+- Shared token fallback attempt.
+- Webhook and manual sync authorization parity.
+
+---
+
+# PHASE 4 — P1 DATABASE, RUNTIME, AND SECURITY HEADER HARDENING
+
+## NEW-005 — Protect audit-log immutability against TRUNCATE
+
+Create a versioned migration.
+
+Do not edit already-applied migration files.
+
+Implement:
+
+1. Statement-level `BEFORE TRUNCATE` trigger on `security_audit_logs`.
+2. Reuse the existing mutation-prevention function where safe.
+3. Revoke UPDATE, DELETE, and TRUNCATE privileges from PUBLIC.
+4. Document the production database runtime role requirements.
+5. Ensure the runtime role is not a superuser or table owner.
+6. Grant only required SELECT and INSERT access to the audit log table.
+
+Tests must prove:
+
+- UPDATE fails.
+- DELETE fails.
+- TRUNCATE fails.
+- SQLSTATE is `42501` where appropriate.
+- Existing rows remain intact.
+- Behavior is verified with the intended non-owner runtime role.
+
+Do not claim that a trigger alone protects against superusers or table owners.
+
+## NEW-006 — Express async error handling and transactional document writes
+
+Affected area:
+
+- `src/app-server.ts`
+- `src/middleware/auth.ts`
+- `src/db/queries.ts`
+
+Required implementation:
+
+1. Audit every async Express 4 route.
+2. Introduce a consistent async error-handling wrapper or an appropriately tested framework migration.
+3. Ensure every rejected promise reaches centralized error handling.
+4. Map `PersistenceError` to safe HTTP 503 responses.
+5. Avoid leaking database details.
+6. Fix `POST /api/ratelimit/reset`.
+7. Wrap multi-step document ingestion in database transactions.
+8. Wrap connector upsert and chunk replacement in transactions.
+9. Ensure document insert/update, old chunk deletion, and new chunk insertion are atomic.
+10. Roll back all partial writes on failure.
+
+Tests:
+
+- Database connection refused.
+- Database unavailable during audit logging.
+- `/api/ratelimit/reset`.
+- Other async routes.
+- Process-level unhandled rejection detection.
+- Mid-write failure.
+- Transaction rollback.
+- No orphaned documents.
+- No partial chunk sets.
+
+Every API route must fail predictably and safely during database outages.
+
+## NEW-007 — Global and OAuth callback security headers
+
+Affected area:
+
+- `src/app-server.ts`
+
+Implement:
+
+### OAuth callback
+
+Use a nonce- or hash-based CSP.
+
+At minimum, the callback should have a policy equivalent to:
+
+`default-src 'none'; script-src 'nonce-<cryptographically-random-value>'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+
+Ensure:
+
+- A cryptographically secure nonce.
+- Correct nonce binding to the rendered script.
+- No unsafe dynamic script interpolation.
+- `Cache-Control: no-store`.
+- `X-Frame-Options: DENY`.
+- Production HSTS.
+
+### Global application
+
+Implement an appropriate production CSP compatible with the actual SPA and Firebase Auth requirements.
+
+Add:
+
+- Content-Security-Policy.
+- X-Frame-Options.
+- Strict-Transport-Security in production.
+- Appropriate referrer policy.
+- Appropriate content-type protection.
+
+Do not blindly apply a CSP that breaks Firebase authentication, application assets, or legitimate API calls.
+
+Tests:
+
+- `/api/health`.
+- `/auth/github/callback`.
+- Callback nonce correctness.
+- Script injection payloads.
+- Production versus development HSTS behavior.
+- Required security headers.
+- CSP compatibility tests where practical.
+
+---
+
+# PHASE 5 — P0/P1 SUPPLY CHAIN AND CI HARDENING
+
+## NEW-008 — Fix Node 22 startup, dependency classification, and migration CI
+
+Affected area:
+
+- `src/lib/firebase-admin.ts`
+- `package.json`
+- Lockfiles.
+- `server.ts`.
+- `.github/workflows/ci.yml`.
+
+Required implementation:
+
+1. Fix the Node 22 JSON import startup failure.
+2. Prefer a reliable production-compatible configuration-loading strategy.
+3. Ensure the configured production start command works on the target Node 22 runtime.
+4. Confirm production startup does not depend on development-only packages.
+5. Move these tools into `devDependencies` where appropriate:
+   - `drizzle-kit`
+   - `@playwright/test`
+   - `@electric-sql/pglite`
+   - `@types/pg`
+   - `vite`
+   - `@vitejs/plugin-react`
+   - `@tailwindcss/vite`
+6. Verify runtime imports before moving packages.
+7. Regenerate the lockfile cleanly.
+8. Remove `npm install --no-audit` from security-critical CI paths.
+9. Add production dependency auditing.
+10. Replace `drizzle-kit push --force` as the migration verification strategy with versioned SQL migration execution against a fresh PostgreSQL service.
+11. Add a production server smoke boot under Node 22.
+12. Verify `/api/health` responds successfully.
+
+CI must fail when:
+
+- A production dependency has a moderate or higher advisory.
+- A versioned migration fails.
+- The production server cannot start.
+- TypeScript fails.
+- Security regression tests fail.
+
+Do not suppress advisories merely to achieve a green pipeline.
+
+Required evidence:
+
+- `npm audit --omit=dev --audit-level=moderate`.
+- Fresh PostgreSQL migration run.
+- Production startup test.
+- Production health endpoint test.
+- Build and type-check.
+
+---
+
+# PHASE 6 — P2 OPERATIONAL HARDENING
+
+## NEW-009 — Production fail-fast, OAuth key rotation, and atomic user provisioning
+
+Affected area:
+
+- `src/lib/env.ts`
+- `src/lib/oauth-crypto.ts`
+- `src/db/queries.ts`
+- `src/app-server.ts`
+
+Implement:
+
+1. Expand production configuration validation.
+2. Fail startup when mandatory production configuration is missing or invalid.
+3. Validate at minimum:
+   - `ALLOWED_ORIGINS`
+   - `APP_URL`
+   - `DATABASE_URL`
+   - `CONNECTOR_TOKEN_ENCRYPTION_KEY`
+   - `OAUTH_STATE_COOKIE_SECRET`
+   - `GITHUB_WEBHOOK_SECRET`
+   - `SLACK_SIGNING_SECRET`
+4. Apply suitable entropy and format checks.
+5. Do not require optional integrations unless they are enabled by configuration.
+6. Support a previous encryption key or versioned key ring for graceful OAuth token rotation.
+7. Separate token decryption failures from database failures.
+8. Return a safe reconnect-required state when a token cannot be decrypted.
+9. Never represent a decryption failure as a database outage.
+10. Make `getOrCreateUser()` atomic using `INSERT ... ON CONFLICT (uid) DO NOTHING` followed by a trusted SELECT.
+11. Correct OAuth callback state-consumption ordering so browser binding is validated before state is consumed.
+12. Document browser cookie and CHIPS compatibility.
+13. Consider PKCE if it can be implemented without destabilizing the existing OAuth flow.
+
+Tests:
+
+- Missing mandatory production variables.
+- Weak secrets.
+- Valid production configuration.
+- Key rotation.
+- Previous-key decryption.
+- Undecryptable token behavior.
+- Concurrent user provisioning over multiple PostgreSQL connections.
+- OAuth state mismatch.
+- OAuth replay behavior.
+
+## NEW-010 — Secret redaction and source URL validation
+
+Affected area:
+
+- `src/lib/logger.ts`
+- `src/lib/env.ts`
+
+Implement:
+
+1. Redact embedded passwords from PostgreSQL, MySQL, Redis, MongoDB, and credentialed HTTP URI formats.
+2. Apply redaction recursively to nested audit metadata.
+3. Preserve useful non-secret diagnostic information.
+4. Never log raw credentials.
+5. Validate document `sourceUrl` values.
+6. Allow only HTTP and HTTPS protocols when a non-empty URL is supplied.
+7. Reject `javascript:`, `data:`, `vbscript:`, and malformed URLs.
+8. Preserve legitimate connector URLs.
+
+Tests:
+
+- PostgreSQL URI password.
+- Redis URI password.
+- MongoDB URI password.
+- Credentialed HTTPS URI.
+- Nested audit metadata.
+- `javascript:` rejection.
+- `data:` rejection.
+- `vbscript:` rejection.
+- Valid HTTPS source URL.
+- Valid HTTP source URL.
+
+## NEW-011 — Documentation, strict TypeScript, and telemetry hygiene
+
+Affected area:
+
+- `docs/SECURITY_PRODUCTION_CONFIG.md`
+- `tsconfig.json`
+- `src/components/ErrorBoundary.tsx`
+- `src/app-server.ts`
+- `src/components/OnboardingPanel.tsx`
+
+Implement:
+
+1. Enable `"strict": true` in TypeScript.
+2. Resolve resulting type errors without unsafe blanket casts.
+3. Add Firebase Bearer authentication to client error telemetry when the user is signed in.
+4. Add a dedicated per-IP rate limiter to `/api/telemetry/client-error`.
+5. Validate and sanitize telemetry payloads.
+6. Avoid logging sensitive client data.
+7. Remove stale role-switcher references.
+8. Document the single-organization deployment constraint.
+9. Explicitly state that multi-tenant deployment is prohibited until Mission 002 is implemented and independently audited.
+10. Update operational documentation to match actual code behavior.
+
+Tests:
+
+- Strict TypeScript compilation.
+- Authenticated telemetry.
+- Unauthenticated telemetry behavior.
+- Per-IP rate limiting.
+- Payload validation.
+- Documentation consistency checks where practical.
+
+---
+
+# PHASE 7 — MIGRATION ENGINEERING
+
+Important: Multiple findings require database migration changes.
+
+Create one coherent, ordered migration sequence. Do not create conflicting migration numbers or duplicate migration files.
+
+The migration must account for:
+
+- `query_logs.user_uid`.
+- Query-log indexes.
+- Safe legacy-row handling.
+- Audit-log TRUNCATE protection.
+- Required grants and privileges.
+- Any additional schema changes genuinely required by remediation.
+
+Rules:
+
+1. Never modify an already-applied migration.
+2. Never use `drizzle-kit push --force` as a substitute for production migration execution.
+3. Test from an empty PostgreSQL database.
+4. Test from a representative database containing existing data.
+5. Test migration idempotency where supported by the migration system.
+6. Verify data preservation.
+7. Verify indexes and constraints.
+8. Verify migration ordering.
+9. Verify application compatibility with the migrated schema.
+10. Document forward recovery and rollback limitations.
+
+Use PostgreSQL 16 integration tests.
+
+If a destructive migration is unavoidable, stop and document the risk before proceeding.
+
+---
+
+# PHASE 8 — ADVERSARIAL REGRESSION TESTING
+
+Create a complete regression mapping from Mission 001.7 findings to tests.
+
+At minimum, cover:
+
+| Finding | Required proof |
+|---|---|
+| NEW-001 | No unauthorized document overwrite or classification downgrade |
+| NEW-002 | Query logs isolated by user and actor role |
+| NEW-003 | Prompt injection cannot authorize tools; strict tool RBAC and validation |
+| NEW-004 | Repository allowlist enforced; no unsafe shared PAT fallback |
+| NEW-005 | Audit logs resist UPDATE, DELETE, and TRUNCATE |
+| NEW-006 | Async failures handled; transactions roll back completely |
+| NEW-007 | CSP, HSTS, X-Frame-Options and callback protections |
+| NEW-008 | Node 22 production boot, clean production dependencies, migration CI |
+| NEW-009 | Fail-fast configuration, key rotation, atomic provisioning |
+| NEW-010 | Secret redaction and source URL validation |
+| NEW-011 | Strict TypeScript, authenticated/rate-limited telemetry, documentation |
+
+Use the existing testing framework and conventions.
+
+Prioritize real PostgreSQL integration tests for security-sensitive persistence behavior.
+
+Do not replace existing tests with weaker mocks.
+
+Run:
+
+- Unit tests.
+- Security tests.
+- PostgreSQL integration tests.
+- E2E tests.
+- TypeScript checks.
+- Production build.
+- Production startup smoke test.
+- Migration verification.
+- Dependency audit.
+
+Record exact commands, exit codes, and test counts.
+
+A test that was not executed must be marked NOT RUN.
+
+---
+
+# PHASE 9 — FINAL ENGINEERING REVIEW
+
+Before declaring implementation complete:
+
+1. Inspect the entire Git diff.
+2. Search for accidental secrets.
+3. Search for disabled or bypassed security controls.
+4. Search for unprotected async Express routes.
+5. Search for direct tool executor calls outside the policy registry.
+6. Search for unscoped query-log access.
+7. Search for connector synchronization paths that bypass allowlist enforcement.
+8. Search for non-transactional document/chunk writes.
+9. Search for unsafe URI construction and redirects.
+10. Search for unsafe error logging.
+11. Verify migration ordering and lockfile consistency.
+12. Verify no unrelated application features were removed.
+13. Verify no Mission 002 implementation was accidentally introduced.
+
+Do not mark findings as fixed based only on code inspection.
+
+---
+
+# 10. REQUIRED DELIVERABLES
+
+Create these files in the repository root:
+
+### 1. `MISSION_001_8_IMPLEMENTATION_REPORT.md`
+
+Include:
+
+- Executive summary.
+- Baseline commit.
+- Final commit.
+- All findings NEW-001 through NEW-011.
+- Root cause.
+- Implemented fix.
+- Changed files.
+- Migration details.
+- Regression tests.
+- Test results.
+- Remaining risks.
+- Deferred work.
+- Implementation limitations.
+
+### 2. `MISSION_001_8_REGRESSION_TEST_MATRIX.md`
+
+For every finding include:
+
+- Finding ID.
+- Attack scenario.
+- Test name.
+- Test file.
+- Test method.
+- Expected result.
+- Actual result.
+- Evidence.
+- PASS / FAIL / NOT RUN.
+
+### 3. `MISSION_001_8_DATABASE_MIGRATION_REPORT.md`
+
+Include:
+
+- Migration files.
+- Schema changes.
+- SQL behavior.
+- Fresh database results.
+- Existing data migration results.
+- Rollback or forward-recovery strategy.
+- PostgreSQL role and privilege assumptions.
+
+### 4. `MISSION_001_8_PRODUCTION_READINESS_REPORT.md`
+
+Include:
+
+- Runtime verification.
+- Dependency audit.
+- CI verification.
+- Security headers.
+- Configuration requirements.
+- Database requirements.
+- Remaining infrastructure blockers.
+- Explicit production authorization status.
+
+### 5. `MISSION_001_8_REMEDIATION_TRACEABILITY.md`
+
+Map every NEW finding to:
+
+- Original audit evidence.
+- Root cause.
+- Source changes.
+- Regression tests.
+- Verification result.
+- Remaining risk.
+
+### 6. `MISSION_001_8_REMAINING_RISKS.md`
+
+List every unresolved, partially resolved, or infrastructure-blocked issue.
+
+Never omit a finding merely because it is inconvenient.
+
+---
+
+# 11. ACCEPTANCE GATES
+
+Mission 001.8 implementation is complete only when:
+
+**Gate A — P0 Security**
+- NEW-001 fixed and regression-tested.
+- NEW-002 fixed and regression-tested.
+- NEW-003 fixed and regression-tested.
+- NEW-004 fixed and regression-tested.
+- NEW-008 production startup blocker fixed.
+
+**Gate B — P1 Hardening**
+- NEW-005 fixed and PostgreSQL-tested.
+- NEW-006 fixed and failure-tested.
+- NEW-007 fixed and HTTP-header-tested.
+
+**Gate C — P2 Hardening**
+- NEW-009 fixed and tested.
+- NEW-010 fixed and tested.
+- NEW-011 fixed and tested.
+
+**Gate D — Engineering Quality**
+- Strict TypeScript passes.
+- Production build passes.
+- All applicable tests pass.
+- Versioned migrations pass on fresh PostgreSQL.
+- Production server boots on Node 22.
+- Production dependency audit has no moderate/high/critical advisories.
+- CI enforces these checks.
+
+**Gate E — Evidence**
+- All six deliverables exist.
+- Every finding has traceable evidence.
+- No unresolved issue is misrepresented as fixed.
+
+If any gate fails, the implementation verdict must be REQUIRE REMEDIATION or PARTIALLY COMPLETE.
+
+---
+
+# 12. STRICT SCOPE BOUNDARIES
+
+This mission does not authorize:
+
+- Multi-tenant architecture.
+- Cross-organization data access.
+- Production deployment.
+- Production database migrations.
+- Live secret rotation.
+- Changes to production infrastructure.
+- Destructive database operations.
+- New unrelated product features.
+
+The deployment model remains single-organization only.
+
+Mission 002 remains prohibited until:
+
+1. Mission 001.8 implementation is complete.
+2. A separate read-only auditor independently verifies the remediation.
+3. No unresolved Critical or High vulnerabilities remain.
+4. Authorized staging infrastructure acceptance is completed.
+5. Production readiness is separately approved.
+
+---
+
+# 13. FINAL RESPONSE REQUIRED FROM THE CODING AGENT
+
+At completion, report:
+
+1. Exact starting and final commit SHA.
+2. Findings fixed: NEW-001 through NEW-011.
+3. Findings partially fixed.
+4. Findings unresolved.
+5. Files changed.
+6. Migrations added.
+7. Tests executed and exact results.
+8. Production dependency audit results.
+9. Node 22 startup results.
+10. CI changes.
+11. Deliverables created.
+12. Remaining risks.
+13. Explicit mission verdict.
+
+Use one of these verdicts:
+
+- **PASS — IMPLEMENTATION COMPLETE, READY FOR INDEPENDENT AUDIT**
+- **PARTIAL — IMPLEMENTATION INCOMPLETE**
+- **FAIL — SECURITY REMEDIATION UNSUCCESSFUL**
+
+Even a PASS does not mean production deployment is approved.
+
+The next step after a successful implementation is a completely separate, read-only Mission 001.9 independent security re-audit.
+
+Do not perform that audit yourself as a substitute for independent verification.
+
+**Begin with Phase 0. Inspect first, plan second, implement third, verify continuously.**

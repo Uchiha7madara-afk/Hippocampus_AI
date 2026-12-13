@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  CheckCircle2,
   ExternalLink,
-  FileCode2,
   FileText,
   FolderGit2,
   GitBranch,
@@ -27,196 +25,6 @@ interface ConnectorsPanelProps {
   authFetch: (url: string, options?: RequestInit) => Promise<Response>;
   onNavigateSources: () => void;
 }
-
-const SAMPLE_GOOGLE_DOC_TEMPLATES = [
-  {
-    id: 'gdoc-incident-postmortem',
-    title: 'Q4 Production Incident Postmortem & Runbook',
-    description:
-      'Google Docs structural JSON with headings, bullet lists, and inline code for Redis/pgvector pool saturation recovery.',
-    payload: {
-      documentId: '1A2B3C_q4_incident_postmortem',
-      title: 'Q4 Production Incident Postmortem & Runbook',
-      sourceUrl:
-        'https://docs.google.com/document/d/1A2B3C_q4_incident_postmortem/edit',
-      body: {
-        content: [
-          {
-            paragraph: {
-              paragraphStyle: { namedStyleType: 'HEADING_1' },
-              elements: [
-                {
-                  textRun: {
-                    content:
-                      'Q4 Production Incident Postmortem: PgBouncer Connection Pool Exhaustion\n',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            paragraph: {
-              paragraphStyle: { namedStyleType: 'NORMAL_TEXT' },
-              elements: [
-                {
-                  textRun: {
-                    content:
-                      'During peak Slack event ingestion, database connections spiked to 98% utilization due to unpooled serverless workers opening direct TCP sessions.\n',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            paragraph: {
-              paragraphStyle: { namedStyleType: 'HEADING_2' },
-              elements: [
-                {
-                  textRun: {
-                    content: 'Immediate Mitigation & Recovery Steps\n',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            paragraph: {
-              bullet: { listId: 'kix.list1', nestingLevel: 0 },
-              elements: [
-                {
-                  textRun: {
-                    content:
-                      'Route all Drizzle ORM connections through PgBouncer transaction pooling on port 6432.\n',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            paragraph: {
-              bullet: { listId: 'kix.list1', nestingLevel: 0 },
-              elements: [
-                {
-                  textRun: {
-                    content:
-                      'Verify pool health using the ',
-                  },
-                },
-                {
-                  textRun: {
-                    content: 'SHOW POOLS;',
-                    textStyle: {
-                      weightedFontFamily: { fontFamily: 'Roboto Mono' },
-                    },
-                  },
-                },
-                {
-                  textRun: {
-                    content:
-                      ' admin command and ensure max_client_conn is set to 500.\n',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            paragraph: {
-              bullet: { listId: 'kix.list1', nestingLevel: 0 },
-              elements: [
-                {
-                  textRun: {
-                    content:
-                      'Enable L1/L2 Semantic Vector Caching to absorb repeated onboarding questions before hitting Cloud SQL.\n',
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      },
-    },
-  },
-  {
-    id: 'gdoc-k8s-failover',
-    title: 'Multi-Region Cloud SQL & GKE Failover Architecture',
-    description:
-      'Google Docs structural specification detailing RPO/RTO targets, read-replica promotion, and DNS cutover.',
-    payload: {
-      documentId: '1D4E5F_multi_region_failover',
-      title: 'Multi-Region Cloud SQL & GKE Failover Architecture',
-      sourceUrl:
-        'https://docs.google.com/document/d/1D4E5F_multi_region_failover/edit',
-      body: {
-        content: [
-          {
-            paragraph: {
-              paragraphStyle: { namedStyleType: 'HEADING_1' },
-              elements: [
-                {
-                  textRun: {
-                    content:
-                      'Multi-Region Cloud SQL & GKE Failover Specification\n',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            paragraph: {
-              paragraphStyle: { namedStyleType: 'NORMAL_TEXT' },
-              elements: [
-                {
-                  textRun: {
-                    content:
-                      'Hippocampus maintains a High-Availability regional standby in us-east1 with cross-region read replicas in asia-east1 and europe-west1. Target RTO is under 180 seconds and RPO is zero for synchronous HA standby.\n',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            paragraph: {
-              paragraphStyle: { namedStyleType: 'HEADING_2' },
-              elements: [
-                {
-                  textRun: {
-                    content: 'Regional Failover Drill Checklist\n',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            paragraph: {
-              bullet: { listId: 'kix.list2', nestingLevel: 0 },
-              elements: [
-                {
-                  textRun: {
-                    content:
-                      'Drain active webhook ingestion queues and place Slack Events gateway in queuing mode.\n',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            paragraph: {
-              bullet: { listId: 'kix.list2', nestingLevel: 0 },
-              elements: [
-                {
-                  textRun: {
-                    content:
-                      'Promote cross-region replica via gcloud sql instances promote-replica and rotate SQL_HOST endpoint.\n',
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      },
-    },
-  },
-];
 
 export function ConnectorsPanel({
   connectors,
@@ -547,49 +355,6 @@ export function ConnectorsPanel({
           err instanceof Error
             ? err.message
             : 'Failed to import Google Drive document.',
-      });
-    } finally {
-      setImportingDocId(null);
-    }
-  };
-
-  const handleImportSampleGoogleDoc = async (
-    template: (typeof SAMPLE_GOOGLE_DOC_TEMPLATES)[number]
-  ) => {
-    if (!canManageConnectors) {
-      setBanner({
-        type: 'error',
-        text: 'RBAC Policy: Only Manager or Admin roles can import Google Docs into the vector database.',
-      });
-      return;
-    }
-
-    setImportingDocId(template.id);
-    setBanner(null);
-    try {
-      const res = await authFetch('/api/connectors/gdrive/import', {
-        method: 'POST',
-        body: JSON.stringify({
-          accessLevel: gdriveAccessTier,
-          googleDocJson: template.payload,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to convert and import Google Doc.');
-      }
-      setBanner({
-        type: 'success',
-        text: `Converted Google Doc "${data.document.title}" structural JSON to Markdown and upserted ${data.document.chunksUpserted} vector chunks.`,
-      });
-      await onRefreshAll();
-    } catch (err) {
-      setBanner({
-        type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Failed to import sample Google Doc.',
       });
     } finally {
       setImportingDocId(null);
@@ -950,7 +715,7 @@ export function ConnectorsPanel({
                   <p className="text-xs text-slate-400">
                     {loadingDriveFiles
                       ? 'Querying Google Drive API v3...'
-                      : 'No Google Docs found in your Drive, or use the structural templates below.'}
+                      : 'No supported Google Docs, Markdown, or plain text files found in your Drive.'}
                   </p>
                 ) : (
                   <div className="max-h-36 overflow-y-auto divide-y divide-slate-800/70">
@@ -986,47 +751,14 @@ export function ConnectorsPanel({
               </div>
             )}
 
-            {/* Google Docs Structural JSON -> Markdown Pipeline Templates */}
-            <div className="space-y-2.5">
-              <p className="text-xs font-semibold text-slate-300">
-                Google Docs Structural JSON &rarr; Clean Markdown Pipeline
+            {/* Authenticated Server-Side Verification Notice */}
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 text-xs text-slate-400 space-y-1">
+              <p className="font-semibold text-slate-200">
+                Server-Verified Google Drive Import Policy
               </p>
-              <div className="space-y-2">
-                {SAMPLE_GOOGLE_DOC_TEMPLATES.map((tpl) => (
-                  <div
-                    key={tpl.id}
-                    className="flex flex-col justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3 sm:flex-row sm:items-center"
-                  >
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <FileCode2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                        <span className="text-xs font-medium text-white">
-                          {tpl.title}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-400">
-                        {tpl.description}
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={
-                        importingDocId === tpl.id || !canManageConnectors
-                      }
-                      onClick={() => handleImportSampleGoogleDoc(tpl)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      <span>
-                        {importingDocId === tpl.id
-                          ? 'Converting & Embedding...'
-                          : 'Convert & Upsert Doc'}
-                      </span>
-                    </button>
-                  </div>
-                ))}
-              </div>
+              <p className="text-[11px] leading-relaxed">
+                Google Drive imports require an active Google Workspace OAuth session. The server verifies your Google account identity, canonical document ID, and file ownership directly with Google Drive &amp; Docs APIs before indexing. Client-supplied document JSON payloads are rejected.
+              </p>
             </div>
           </div>
         </div>

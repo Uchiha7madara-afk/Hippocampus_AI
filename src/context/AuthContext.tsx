@@ -13,6 +13,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import { applyScopedGoogleAccessTokenHeader } from '../lib/google-scopes.ts';
 import type { RbacRole } from '../types/app.ts';
 
 // In-memory cache for the Google Workspace OAuth access token (never stored in localStorage/sessionStorage)
@@ -162,12 +163,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers.set('Content-Type', 'application/json');
       }
       // Mission 001: Never send client-controlled role headers (x-hippocampus-role removed)
-      if (
-        cachedWorkspaceAccessToken &&
-        !headers.has('x-google-access-token')
-      ) {
-        headers.set('x-google-access-token', cachedWorkspaceAccessToken);
-      }
+      // Mission 001.8.5 (F-03): Scope X-Google-Access-Token strictly to Google Drive connector endpoints.
+      applyScopedGoogleAccessTokenHeader(
+        url,
+        headers,
+        cachedWorkspaceAccessToken,
+        typeof window !== 'undefined' ? window.location.origin : undefined
+      );
       if (user) {
         try {
           const freshToken = await user.getIdToken();

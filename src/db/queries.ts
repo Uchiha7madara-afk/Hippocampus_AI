@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   agentSettings,
@@ -13,6 +13,8 @@ import {
   type RbacRole,
   securityAuditLogs,
   semanticCache,
+  semanticCacheGenerations,
+  toolConfirmations,
   userConnectorConnections,
   userProgress,
   users,
@@ -30,11 +32,18 @@ import {
   sanitizeAuditMetadata,
 } from '../lib/logger.ts';
 import {
+  canAccessTier,
   getAllowedTiersForRole,
+  maxRbacRole,
   normalizeRbacRole,
   parseStrictRbacRole,
 } from '../lib/env.ts';
-import { decryptSecret, encryptSecret, sha256Hex } from '../lib/oauth-crypto.ts';
+import {
+  TokenDecryptionError,
+  decryptSecret,
+  encryptSecret,
+  sha256Hex,
+} from '../lib/oauth-crypto.ts';
 import type {
   ConnectorSyncLogItem,
   DocumentSourceType,
@@ -59,6 +68,26 @@ export class PersistenceError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = 'PersistenceError';
+  }
+}
+
+export class AuthorizationError extends Error {
+  readonly statusCode = 403;
+  readonly isAuthorizationError = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthorizationError';
+  }
+}
+
+export class DocumentConflictError extends Error {
+  readonly statusCode = 409;
+  readonly isDocumentConflictError = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'DocumentConflictError';
   }
 }
 
@@ -141,6 +170,51 @@ interface MemoryCacheItem {
 }
 
 const memorySemanticCache = new Map<string, MemoryCacheItem>();
+const SEMANTIC_CACHE_GLOBAL_SCOPE = 'global';
+let fallbackSemanticCacheGeneration = 1;
+
+/**
+ * Mission 001.8.1 Phase 2:
+ * Process-local L1 caching is strictly disabled in production so PostgreSQL L2
+ * (`semantic_cache`) acts as the single shared cache across all horizontally scaled
+ * replicas. This prevents cross-replica staleness after document deletion,
+ * reclassification, or cache purge until a verified distributed invalidation layer exists.
+ */
+export function isProcessLocalL1CacheEnabled(): boolean {
+  if (process.env.NODE_ENV === 'production') {
+    return false;
+  }
+  return process.env.HIPPOCAMPUS_DISABLE_L1_SEMANTIC_CACHE !== 'true';
+}
+
+export interface SemanticCacheOptions {
+  l1Store?: Map<string, MemoryCacheItem>;
+}
+
+export function createSemanticCacheClient(
+  l1Store: Map<string, MemoryCacheItem> = new Map<string, MemoryCacheItem>()
+) {
+  return {
+    getGeneration: () => getSemanticCacheGeneration(),
+    lookup: (
+      query: string,
+      role: RbacRole,
+      searchMode: HybridSearchMode = 'hybrid_rrf'
+    ) => lookupSemanticCache(query, role, searchMode, { l1Store }),
+    store: (params: {
+      query: string;
+      role: RbacRole;
+      searchMode?: HybridSearchMode;
+      answer: string;
+      sources: string[];
+      confidence: number;
+      toolCalls?: AgentToolInvocation[];
+      expectedGeneration: number;
+    }) => storeInSemanticCache(params, { l1Store }),
+    purge: () => purgeSemanticCache({ l1Store }),
+    getL1Size: () => l1Store.size,
+  };
+}
 
 export function splitIntoChunks(
   text: string,
@@ -224,6 +298,10 @@ export async function listUsers(): Promise<AppUserRecord[]> {
   }
 }
 
+/**
+ * Mission 001.8 (NEW-009): Atomic user provisioning via INSERT ... ON CONFLICT DO NOTHING
+ * so concurrent first-login /api/auth/sync calls never fail with duplicate-key violations.
+ */
 export async function getOrCreateUser(
   uid: string,
   email: string,
@@ -234,18 +312,43 @@ export async function getOrCreateUser(
   const resolvedDisplayName = displayName || email.split('@')[0];
 
   try {
-    const existing = await getUserByUid(uid);
-    if (existing) {
-      const [updated] = await db
-        .update(users)
-        .set({
-          email,
-          displayName: resolvedDisplayName,
-          ...(role ? { role } : {}),
-        })
-        .where(eq(users.uid, uid))
-        .returning();
+    const insertedRows = await db
+      .insert(users)
+      .values({
+        uid,
+        email,
+        displayName: resolvedDisplayName,
+        role: safeDefaultRole,
+      })
+      .onConflictDoNothing({ target: users.uid })
+      .returning();
 
+    if (insertedRows.length > 0) {
+      const inserted = insertedRows[0];
+      return {
+        created: true,
+        user: {
+          id: inserted.id,
+          uid: inserted.uid,
+          email: inserted.email,
+          displayName: inserted.displayName,
+          role: normalizeRbacRole(inserted.role),
+          createdAt: inserted.createdAt,
+        },
+      };
+    }
+
+    const [updated] = await db
+      .update(users)
+      .set({
+        email,
+        displayName: resolvedDisplayName,
+        ...(role ? { role } : {}),
+      })
+      .where(eq(users.uid, uid))
+      .returning();
+
+    if (updated) {
       return {
         created: false,
         user: {
@@ -259,27 +362,11 @@ export async function getOrCreateUser(
       };
     }
 
-    const [inserted] = await db
-      .insert(users)
-      .values({
-        uid,
-        email,
-        displayName: resolvedDisplayName,
-        role: safeDefaultRole,
-      })
-      .returning();
-
-    return {
-      created: true,
-      user: {
-        id: inserted.id,
-        uid: inserted.uid,
-        email: inserted.email,
-        displayName: inserted.displayName,
-        role: normalizeRbacRole(inserted.role),
-        createdAt: inserted.createdAt,
-      },
-    };
+    const fetched = await getUserByUid(uid);
+    if (!fetched) {
+      throw new Error('Failed to load user after atomic provisioning conflict.');
+    }
+    return { created: false, user: fetched };
   } catch (error) {
     handlePersistenceFailure('getOrCreateUser', error);
     const existing = fallbackStore.users.get(uid);
@@ -345,7 +432,9 @@ export function resetSecurityFallbackStoresForTesting(): void {
   fallbackStore.webhookDeliveries.clear();
   fallbackStore.oauthStates.clear();
   fallbackStore.userConnectorConnections.clear();
+  fallbackStore.toolConfirmations.clear();
   memorySemanticCache.clear();
+  fallbackSemanticCacheGeneration = 1;
   seedPromise = null;
 }
 
@@ -729,6 +818,7 @@ const fallbackStore = (() => {
 
   const logs = INITIAL_LOGS.map((l, idx) => ({
     id: idx + 1,
+    userUid: null as string | null,
     userHandle: l.userHandle,
     channel: l.channel,
     query: l.query,
@@ -840,6 +930,7 @@ const fallbackStore = (() => {
     webhookDeliveries: new Set<string>(),
     oauthStates: new Map<string, OAuthStateRecord>(),
     userConnectorConnections: new Map<string, StoredConnectorConnectionRecord>(),
+    toolConfirmations: new Map<string, ToolConfirmationRecord>(),
     getNextDocId: () => nextDocId++,
     getNextChunkId: () => nextChunkId++,
     getNextProgId: () => nextProgId++,
@@ -948,7 +1039,8 @@ export async function ensureSeedData(): Promise<void> {
 export async function lookupSemanticCache(
   query: string,
   role: RbacRole,
-  searchMode: HybridSearchMode = 'hybrid_rrf'
+  searchMode: HybridSearchMode = 'hybrid_rrf',
+  options?: SemanticCacheOptions
 ): Promise<{
   hit: boolean;
   answer?: string;
@@ -960,41 +1052,45 @@ export async function lookupSemanticCache(
   const normalizedQuery = normalizeCacheQueryText(query);
   const queryLocalVec = computeDeterministicEmbedding(normalizedQuery, 64);
   const expectedKey = computeSemanticCacheKey({ role, searchMode, query });
+  const l1Enabled = isProcessLocalL1CacheEnabled();
+  const l1Store = options?.l1Store ?? memorySemanticCache;
 
-  // L1 memory lookup — strict authorization & searchMode scope predicate BEFORE similarity
-  for (const item of memorySemanticCache.values()) {
-    if (!isCacheScopeCompatible(item, { role, searchMode })) {
-      continue;
-    }
-    const sim =
-      item.cacheKey === expectedKey ||
-      normalizeCacheQueryText(item.queryText) === normalizedQuery
-        ? 1.0
-        : cosineSimilarity(queryLocalVec, item.queryEmbedding);
-    if (sim >= SEMANTIC_CACHE_THRESHOLD) {
-      item.hitCount += 1;
-      item.lastHitAt = new Date();
-      recordCacheEvent(true, sim, query);
-      try {
-        await db
-          .update(semanticCache)
-          .set({
-            hitCount: item.hitCount,
-            lastHitAt: item.lastHitAt,
-          })
-          .where(eq(semanticCache.id, item.id));
-      } catch (error) {
-        handlePersistenceFailure('lookupSemanticCache.hitUpdate', error);
+  // L1 memory lookup — disabled in production (multi-replica safety)
+  if (l1Enabled) {
+    for (const item of l1Store.values()) {
+      if (!isCacheScopeCompatible(item, { role, searchMode })) {
+        continue;
       }
+      const sim =
+        item.cacheKey === expectedKey ||
+        normalizeCacheQueryText(item.queryText) === normalizedQuery
+          ? 1.0
+          : cosineSimilarity(queryLocalVec, item.queryEmbedding);
+      if (sim >= SEMANTIC_CACHE_THRESHOLD) {
+        item.hitCount += 1;
+        item.lastHitAt = new Date();
+        recordCacheEvent(true, sim, query);
+        try {
+          await db
+            .update(semanticCache)
+            .set({
+              hitCount: item.hitCount,
+              lastHitAt: item.lastHitAt,
+            })
+            .where(eq(semanticCache.id, item.id));
+        } catch (error) {
+          handlePersistenceFailure('lookupSemanticCache.hitUpdate', error);
+        }
 
-      return {
-        hit: true,
-        answer: item.answer,
-        sources: item.sources,
-        confidence: item.confidence,
-        toolCalls: item.toolCalls,
-        similarity: sim,
-      };
+        return {
+          hit: true,
+          answer: item.answer,
+          sources: item.sources,
+          confidence: item.confidence,
+          toolCalls: item.toolCalls,
+          similarity: sim,
+        };
+      }
     }
   }
 
@@ -1035,22 +1131,24 @@ export async function lookupSemanticCache(
           .set({ hitCount: nextHits, lastHitAt: now })
           .where(eq(semanticCache.id, row.id));
 
-        memorySemanticCache.set(row.cacheKey, {
-          id: row.id,
-          cacheKey: row.cacheKey,
-          requiredRole: normalizeRbacRole(row.requiredRole),
-          searchMode: row.searchMode as HybridSearchMode,
-          cacheVersion: row.cacheVersion,
-          queryText: row.queryText,
-          queryEmbedding: storedVec,
-          answer: row.answer,
-          sources: row.sources,
-          confidence: row.confidence,
-          toolCalls: row.toolCalls || [],
-          hitCount: nextHits,
-          createdAt: row.createdAt,
-          lastHitAt: now,
-        });
+        if (l1Enabled) {
+          l1Store.set(row.cacheKey, {
+            id: row.id,
+            cacheKey: row.cacheKey,
+            requiredRole: normalizeRbacRole(row.requiredRole),
+            searchMode: row.searchMode as HybridSearchMode,
+            cacheVersion: row.cacheVersion,
+            queryText: row.queryText,
+            queryEmbedding: storedVec,
+            answer: row.answer,
+            sources: row.sources,
+            confidence: row.confidence,
+            toolCalls: row.toolCalls || [],
+            hitCount: nextHits,
+            createdAt: row.createdAt,
+            lastHitAt: now,
+          });
+        }
 
         recordCacheEvent(true, sim, query);
         return {
@@ -1073,17 +1171,162 @@ export async function lookupSemanticCache(
   }
 }
 
-export async function storeInSemanticCache(params: {
-  query: string;
-  role: RbacRole;
-  searchMode?: HybridSearchMode;
-  answer: string;
-  sources: string[];
-  confidence: number;
-  toolCalls?: AgentToolInvocation[];
-}) {
+/**
+ * Mission 001.8.5 (F-04): Reads the current global semantic cache generation from
+ * the dedicated `semantic_cache_generations` table (never stored inside `semantic_cache`).
+ * Must be captured BEFORE knowledge retrieval and RAG synthesis so stale responses
+ * cannot repopulate `semantic_cache` if a document mutation or purge occurs mid-flight.
+ */
+export async function getSemanticCacheGeneration(): Promise<number> {
+  try {
+    const [existing] = await db
+      .select({ generation: semanticCacheGenerations.generation })
+      .from(semanticCacheGenerations)
+      .where(eq(semanticCacheGenerations.scope, SEMANTIC_CACHE_GLOBAL_SCOPE))
+      .limit(1);
+
+    if (existing) {
+      const generation = Number(existing.generation);
+      fallbackSemanticCacheGeneration = Math.max(
+        fallbackSemanticCacheGeneration,
+        generation
+      );
+      return generation;
+    }
+
+    await db
+      .insert(semanticCacheGenerations)
+      .values({
+        scope: SEMANTIC_CACHE_GLOBAL_SCOPE,
+        generation: 1,
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: semanticCacheGenerations.scope });
+
+    const [seeded] = await db
+      .select({ generation: semanticCacheGenerations.generation })
+      .from(semanticCacheGenerations)
+      .where(eq(semanticCacheGenerations.scope, SEMANTIC_CACHE_GLOBAL_SCOPE))
+      .limit(1);
+
+    if (!seeded) {
+      throw new Error('Failed to initialize semantic_cache_generations global scope');
+    }
+
+    const generation = Number(seeded.generation);
+    fallbackSemanticCacheGeneration = Math.max(
+      fallbackSemanticCacheGeneration,
+      generation
+    );
+    return generation;
+  } catch (error) {
+    handlePersistenceFailure('getSemanticCacheGeneration', error);
+    return fallbackSemanticCacheGeneration;
+  }
+}
+
+export type SemanticCacheTransaction = Parameters<
+  Parameters<typeof db.transaction>[0]
+>[0];
+
+/**
+ * Mission 001.8.7 (F-04): Transaction-aware semantic cache invalidation helper.
+ * Atomically acquires an exclusive row lock on `semantic_cache_generations(scope='global')`,
+ * increments `generation`, and deletes all `semantic_cache` rows inside the caller's
+ * active PostgreSQL transaction so document mutations and cache invalidation commit
+ * or roll back together.
+ */
+export async function purgeSemanticCacheInTx(
+  tx: SemanticCacheTransaction
+): Promise<number> {
+  const [row] = await tx
+    .insert(semanticCacheGenerations)
+    .values({
+      scope: SEMANTIC_CACHE_GLOBAL_SCOPE,
+      generation: 2,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: semanticCacheGenerations.scope,
+      set: {
+        generation: sql`${semanticCacheGenerations.generation} + 1`,
+        updatedAt: new Date(),
+      },
+    })
+    .returning({ generation: semanticCacheGenerations.generation });
+
+  if (!row) {
+    throw new Error('Failed to increment semantic_cache_generations global row');
+  }
+
+  await tx.delete(semanticCache);
+  return Number(row.generation);
+}
+
+function finalizeSemanticCachePurge(
+  generation: number,
+  options?: SemanticCacheOptions
+): void {
+  const l1Store = options?.l1Store ?? memorySemanticCache;
+  l1Store.clear();
+  if (l1Store !== memorySemanticCache) {
+    memorySemanticCache.clear();
+  }
+  fallbackSemanticCacheGeneration = Math.max(
+    fallbackSemanticCacheGeneration,
+    generation
+  );
+  emitStructuredLog({
+    level: 'info',
+    component: 'cache',
+    event: 'semantic_cache.purged',
+    metadata: {
+      l1Enabled: isProcessLocalL1CacheEnabled(),
+      generation,
+    },
+    message: isProcessLocalL1CacheEnabled()
+      ? `Semantic cache purged across L1 memory and L2 PostgreSQL (generation=${generation})`
+      : `Semantic cache purged across shared L2 PostgreSQL (process-local L1 disabled, generation=${generation})`,
+  });
+}
+
+export async function storeInSemanticCache(
+  params: {
+    query: string;
+    role: RbacRole;
+    searchMode?: HybridSearchMode;
+    answer: string;
+    sources: string[];
+    confidence: number;
+    toolCalls?: AgentToolInvocation[];
+    expectedGeneration: number;
+  },
+  options?: SemanticCacheOptions
+): Promise<{
+  stored: boolean;
+  staleGeneration?: boolean;
+  generation?: number;
+}> {
   if (params.sources.length === 0 && (params.toolCalls?.length ?? 0) === 0) {
-    return;
+    return { stored: false };
+  }
+  if (
+    typeof params.expectedGeneration !== 'number' ||
+    !Number.isSafeInteger(params.expectedGeneration) ||
+    params.expectedGeneration < 1
+  ) {
+    emitStructuredLog({
+      level: 'warn',
+      component: 'cache',
+      event: 'semantic_cache.write_rejected_invalid_generation',
+      metadata: {
+        role: params.role,
+        searchMode: params.searchMode || 'hybrid_rrf',
+      },
+      message:
+        'Rejected semantic cache write without a valid positive integer expectedGeneration',
+    });
+    return { stored: false, staleGeneration: true };
   }
   const role = params.role;
   const searchMode: HybridSearchMode = params.searchMode || 'hybrid_rrf';
@@ -1095,40 +1338,112 @@ export async function storeInSemanticCache(params: {
   });
   const localVec = computeDeterministicEmbedding(normalizedQuery, 64);
   const now = new Date();
+  const l1Enabled = isProcessLocalL1CacheEnabled();
+  const l1Store = options?.l1Store ?? memorySemanticCache;
 
   try {
-    const [upserted] = await db
-      .insert(semanticCache)
-      .values({
-        cacheKey,
-        requiredRole: role,
-        searchMode,
-        cacheVersion: CACHE_SCHEMA_VERSION,
-        queryText: normalizedQuery,
-        queryEmbedding: localVec,
-        answer: params.answer,
-        sources: params.sources,
-        confidence: params.confidence,
-        toolCalls: params.toolCalls ?? [],
-        hitCount: 1,
-        lastHitAt: now,
-      })
-      .onConflictDoUpdate({
-        target: semanticCache.cacheKey,
-        set: {
+    const txResult = await db.transaction(async (tx) => {
+      // Acquire FOR SHARE lock on the dedicated 'global' generation row so concurrent
+      // purges (which acquire an exclusive UPDATE lock on the same row before DELETE)
+      // strictly serialize with cache writes across requests and instances.
+      let [genRow] = await tx
+        .select({ generation: semanticCacheGenerations.generation })
+        .from(semanticCacheGenerations)
+        .where(eq(semanticCacheGenerations.scope, SEMANTIC_CACHE_GLOBAL_SCOPE))
+        .for('share');
+
+      if (!genRow) {
+        await tx
+          .insert(semanticCacheGenerations)
+          .values({
+            scope: SEMANTIC_CACHE_GLOBAL_SCOPE,
+            generation: 1,
+            updatedAt: now,
+          })
+          .onConflictDoNothing({ target: semanticCacheGenerations.scope });
+
+        [genRow] = await tx
+          .select({ generation: semanticCacheGenerations.generation })
+          .from(semanticCacheGenerations)
+          .where(eq(semanticCacheGenerations.scope, SEMANTIC_CACHE_GLOBAL_SCOPE))
+          .for('share');
+      }
+
+      if (!genRow) {
+        throw new Error('Missing semantic_cache_generations global row inside transaction');
+      }
+
+      const currentGeneration = Number(genRow.generation);
+      if (currentGeneration !== params.expectedGeneration) {
+        return {
+          stored: false as const,
+          staleGeneration: true as const,
+          generation: currentGeneration,
+          upserted: null,
+        };
+      }
+
+      const [upserted] = await tx
+        .insert(semanticCache)
+        .values({
+          cacheKey,
+          requiredRole: role,
+          searchMode,
+          cacheVersion: CACHE_SCHEMA_VERSION,
           queryText: normalizedQuery,
           queryEmbedding: localVec,
           answer: params.answer,
           sources: params.sources,
           confidence: params.confidence,
           toolCalls: params.toolCalls ?? [],
+          hitCount: 1,
           lastHitAt: now,
-        },
-      })
-      .returning();
+        })
+        .onConflictDoUpdate({
+          target: semanticCache.cacheKey,
+          set: {
+            queryText: normalizedQuery,
+            queryEmbedding: localVec,
+            answer: params.answer,
+            sources: params.sources,
+            confidence: params.confidence,
+            toolCalls: params.toolCalls ?? [],
+            lastHitAt: now,
+          },
+        })
+        .returning();
 
-    if (upserted) {
-      memorySemanticCache.set(cacheKey, {
+      return {
+        stored: Boolean(upserted),
+        staleGeneration: false as const,
+        generation: currentGeneration,
+        upserted: upserted ?? null,
+      };
+    });
+
+    if (txResult.staleGeneration) {
+      emitStructuredLog({
+        level: 'info',
+        component: 'cache',
+        event: 'semantic_cache.write_skipped_stale_generation',
+        metadata: {
+          expectedGeneration: params.expectedGeneration,
+          currentGeneration: txResult.generation,
+          role,
+          searchMode,
+        },
+        message: `Skipped stale semantic cache write (expected generation ${params.expectedGeneration}, current ${txResult.generation})`,
+      });
+      return {
+        stored: false,
+        staleGeneration: true,
+        generation: txResult.generation,
+      };
+    }
+
+    if (txResult.upserted && l1Enabled) {
+      const upserted = txResult.upserted;
+      l1Store.set(cacheKey, {
         id: upserted.id,
         cacheKey,
         requiredRole: role,
@@ -1145,41 +1460,54 @@ export async function storeInSemanticCache(params: {
         lastHitAt: upserted.lastHitAt,
       });
     }
+
+    return {
+      stored: txResult.stored,
+      generation: txResult.generation,
+    };
   } catch (error) {
     handlePersistenceFailure('storeInSemanticCache', error);
-    memorySemanticCache.set(cacheKey, {
-      id: memorySemanticCache.size + 1,
-      cacheKey,
-      requiredRole: role,
-      searchMode,
-      cacheVersion: CACHE_SCHEMA_VERSION,
-      queryText: normalizedQuery,
-      queryEmbedding: localVec,
-      answer: params.answer,
-      sources: params.sources,
-      confidence: params.confidence,
-      toolCalls: params.toolCalls ?? [],
-      hitCount: 1,
-      createdAt: now,
-      lastHitAt: now,
-    });
+    if (params.expectedGeneration !== fallbackSemanticCacheGeneration) {
+      return {
+        stored: false,
+        staleGeneration: true,
+        generation: fallbackSemanticCacheGeneration,
+      };
+    }
+    if (l1Enabled) {
+      l1Store.set(cacheKey, {
+        id: l1Store.size + 1,
+        cacheKey,
+        requiredRole: role,
+        searchMode,
+        cacheVersion: CACHE_SCHEMA_VERSION,
+        queryText: normalizedQuery,
+        queryEmbedding: localVec,
+        answer: params.answer,
+        sources: params.sources,
+        confidence: params.confidence,
+        toolCalls: params.toolCalls ?? [],
+        hitCount: 1,
+        createdAt: now,
+        lastHitAt: now,
+      });
+      return { stored: true, generation: fallbackSemanticCacheGeneration };
+    }
+    return { stored: false, generation: fallbackSemanticCacheGeneration };
   }
 }
 
-export async function purgeSemanticCache() {
-  memorySemanticCache.clear();
+export async function purgeSemanticCache(options?: SemanticCacheOptions) {
+  let generation: number;
   try {
-    await db.delete(semanticCache);
+    generation = await db.transaction((tx) => purgeSemanticCacheInTx(tx));
   } catch (error) {
     handlePersistenceFailure('purgeSemanticCache', error);
+    fallbackSemanticCacheGeneration += 1;
+    generation = fallbackSemanticCacheGeneration;
   }
-  emitStructuredLog({
-    level: 'info',
-    component: 'cache',
-    event: 'semantic_cache.purged',
-    message: 'Semantic cache purged across L1 memory and L2 PostgreSQL',
-  });
-  return { purged: true };
+  finalizeSemanticCachePurge(generation, options);
+  return { purged: true, generation };
 }
 
 /**
@@ -1206,7 +1534,7 @@ export async function getSemanticCacheTelemetry(role: RbacRole): Promise<{
     hitCount: number;
     createdAt: Date;
     lastHitAt: Date;
-  }> = [];
+  }>;
 
   try {
     const dbRows = await db
@@ -1302,6 +1630,10 @@ export async function getDocumentsList(role: RbacRole) {
   }
 }
 
+/**
+ * Mission 001.8 (NEW-006): Pre-computes embeddings outside the DB transaction, then inserts
+ * the document row and all document_chunks atomically inside a PostgreSQL transaction.
+ */
 export async function ingestDocument(params: {
   title: string;
   sourceType: DocumentSourceType;
@@ -1309,82 +1641,121 @@ export async function ingestDocument(params: {
   accessLevel?: RbacRole;
   content: string;
   userId?: string | null;
+  actor?: { uid: string; role: RbacRole };
 }) {
+  if (params.sourceType === 'github' || params.sourceType === 'gdrive') {
+    throw new AuthorizationError(
+      `RBAC Forbidden: Connector documents (${params.sourceType}) cannot be ingested via ingestDocument(). Use authorized connector sync/import routes backed by upsertConnectorDocument().`
+    );
+  }
+
   const chunks = splitIntoChunks(params.content);
   if (chunks.length === 0) {
     throw new Error('Document content cannot be empty.');
   }
   const accessLevel = normalizeRbacRole(params.accessLevel || 'Engineer');
+  const cleanTitle = params.title.trim();
+  const cleanUrl = params.sourceUrl?.trim() || null;
+
+  // Pre-compute embeddings before opening DB transaction
+  const preparedChunks: Array<{
+    chunkIndex: number;
+    content: string;
+    embedding: number[];
+    metadata: Record<string, unknown>;
+  }> = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const chunkText = chunks[i];
+    const embedding = await generateEmbedding(`${cleanTitle}\n${chunkText}`);
+    preparedChunks.push({
+      chunkIndex: i,
+      content: chunkText,
+      embedding,
+      metadata: { title: cleanTitle, accessLevel },
+    });
+  }
 
   try {
     await ensureSeedData();
 
-    const [createdDoc] = await db
-      .insert(documents)
-      .values({
-        userId: params.userId ?? null,
-        title: params.title.trim(),
-        sourceType: params.sourceType,
-        sourceUrl: params.sourceUrl?.trim() || null,
-        status: 'Indexed',
-        accessLevel,
-        chunkCount: chunks.length,
-        contentPreview: params.content.trim().slice(0, 260),
-        metadata: { charLength: params.content.length, accessLevel },
-      })
-      .returning();
+    const { createdDoc, purgedGeneration } = await db.transaction(async (tx) => {
+      const [insertedDoc] = await tx
+        .insert(documents)
+        .values({
+          userId: params.userId ?? null,
+          title: cleanTitle,
+          sourceType: params.sourceType,
+          sourceUrl: cleanUrl,
+          status: 'Indexed',
+          accessLevel,
+          chunkCount: preparedChunks.length,
+          contentPreview: params.content.trim().slice(0, 260),
+          metadata: { charLength: params.content.length, accessLevel },
+        })
+        .returning();
 
-    const chunkRecords: Array<{
-      documentId: number;
-      chunkIndex: number;
-      content: string;
-      embedding: number[];
-      metadata: Record<string, unknown>;
-    }> = [];
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkText = chunks[i];
-      const embedding = await generateEmbedding(`${params.title}\n${chunkText}`);
-      chunkRecords.push({
-        documentId: createdDoc.id,
-        chunkIndex: i,
-        content: chunkText,
-        embedding,
-        metadata: { title: params.title, accessLevel },
-      });
-    }
+      if (preparedChunks.length > 0) {
+        await tx.insert(documentChunks).values(
+          preparedChunks.map((chunk) => ({
+            documentId: insertedDoc.id,
+            chunkIndex: chunk.chunkIndex,
+            content: chunk.content,
+            embedding: chunk.embedding,
+            metadata: chunk.metadata,
+          }))
+        );
+      }
 
-    if (chunkRecords.length > 0) {
-      await db.insert(documentChunks).values(chunkRecords);
-    }
+      // Mission 001.8.7 (F-04): Atomically bump cache generation & purge L2 inside the
+      // same transaction so document ingestion and cache invalidation cannot diverge.
+      const generation = await purgeSemanticCacheInTx(tx);
+      return { createdDoc: insertedDoc, purgedGeneration: generation };
+    });
 
-    await purgeSemanticCache();
+    finalizeSemanticCachePurge(purgedGeneration);
     return createdDoc;
   } catch (error) {
+    if (error instanceof AuthorizationError || error instanceof DocumentConflictError) {
+      throw error;
+    }
+    if (isPgUniqueViolation(error)) {
+      throw new DocumentConflictError(
+        `A ${params.sourceType} document with this sourceUrl already exists.`
+      );
+    }
     handlePersistenceFailure('ingestDocument', error);
+    if (
+      cleanUrl &&
+      fallbackStore.docs.some(
+        (d) => d.sourceType === params.sourceType && d.sourceUrl === cleanUrl
+      )
+    ) {
+      throw new DocumentConflictError(
+        `A ${params.sourceType} document with this sourceUrl already exists.`
+      );
+    }
     const newDoc: FallbackDocRow = {
       id: fallbackStore.getNextDocId(),
       userId: params.userId ?? null,
-      title: params.title.trim(),
+      title: cleanTitle,
       sourceType: params.sourceType,
-      sourceUrl: params.sourceUrl?.trim() || null,
+      sourceUrl: cleanUrl,
       status: 'Indexed',
       accessLevel,
-      chunkCount: chunks.length,
+      chunkCount: preparedChunks.length,
       contentPreview: params.content.trim().slice(0, 260),
       metadata: { charLength: params.content.length, accessLevel },
       createdAt: new Date(),
     };
     fallbackStore.docs.unshift(newDoc);
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkText = chunks[i];
-      const embedding = await generateEmbedding(`${params.title}\n${chunkText}`);
+    for (const chunk of preparedChunks) {
       fallbackStore.chunks.push({
         id: fallbackStore.getNextChunkId(),
         documentId: newDoc.id,
-        chunkIndex: i,
-        content: chunkText,
-        embedding,
-        metadata: { title: params.title, accessLevel },
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        embedding: chunk.embedding,
+        metadata: chunk.metadata,
       });
     }
     await purgeSemanticCache();
@@ -1394,13 +1765,19 @@ export async function ingestDocument(params: {
 
 export async function deleteDocumentById(id: number) {
   try {
-    await db.delete(documents).where(eq(documents.id, id));
+    const purgedGeneration = await db.transaction(async (tx) => {
+      await tx.delete(documents).where(eq(documents.id, id));
+      // Mission 001.8.7 (F-04): Delete document and invalidate semantic cache atomically
+      // in one PostgreSQL transaction so deleted documents cannot be served from L2.
+      return purgeSemanticCacheInTx(tx);
+    });
+    finalizeSemanticCachePurge(purgedGeneration);
   } catch (error) {
     handlePersistenceFailure('deleteDocumentById', error);
     const idx = fallbackStore.docs.findIndex((d) => d.id === id);
     if (idx >= 0) fallbackStore.docs.splice(idx, 1);
+    await purgeSemanticCache();
   }
-  await purgeSemanticCache();
   return { deletedId: id };
 }
 
@@ -1628,7 +2005,7 @@ export function rankCandidateChunks(
         (item.exactTechnicalMatches > 0 ? 0.14 : 0)
     );
 
-    let finalSimilarity = calibratedHybridScore;
+    let finalSimilarity: number;
     if (searchMode === 'dense_vector' || searchMode === 'vector_only') {
       finalSimilarity = item.vectorScore;
     } else if (searchMode === 'sparse_bm25' || searchMode === 'bm25_lexical') {
@@ -1688,7 +2065,7 @@ export async function searchKnowledgeChunks(
   role: RbacRole = 'Engineer'
 ): Promise<(RetrievedChunk & { accessLevel: RbacRole })[]> {
   const allowedTiers = getAllowedTiersForRole(role);
-  let allChunks: CandidateChunkInput[] = [];
+  let allChunks: CandidateChunkInput[];
 
   try {
     await ensureSeedData();
@@ -1754,7 +2131,87 @@ export async function searchKnowledgeChunks(
   });
 }
 
+export interface QueryLogActor {
+  uid: string;
+  role: RbacRole;
+}
+
+/**
+ * Mission 001.8 (NEW-002 & Decision 3): Centralized SQL access predicate for `query_logs`
+ * across `/api/logs`, `/api/logs/break-glass`, and `/api/overview`.
+ * - Admin (Option B): org-wide metadata visibility (redacted by default for non-self/legacy
+ *   rows; unredacted only via audited break-glass endpoint).
+ * - Manager (Option 1): strictly own queries (`user_uid = actor.uid`) AND tier IN ('Engineer', 'Manager').
+ * - Engineer: strictly own queries (`user_uid = actor.uid`) AND tier = 'Engineer'.
+ * Legacy / Slack rows where `user_uid IS NULL` are NEVER visible to Engineer or Manager.
+ */
+export function buildQueryLogAccessCondition(actor: QueryLogActor) {
+  if (actor.role === 'Admin') {
+    return undefined;
+  }
+  const allowedTiers = getAllowedTiersForRole(actor.role);
+  return and(
+    eq(queryLogs.userUid, actor.uid),
+    inArray(queryLogs.requiredRole, allowedTiers)
+  );
+}
+
+function isQueryLogVisibleToActor(
+  row: { userUid?: string | null; requiredRole: string },
+  actor: QueryLogActor
+): boolean {
+  if (actor.role === 'Admin') return true;
+  if (!row.userUid || row.userUid !== actor.uid) return false;
+  return getAllowedTiersForRole(actor.role).includes(
+    normalizeRbacRole(row.requiredRole)
+  );
+}
+
+export const REDACTED_QUERY_PLACEHOLDER =
+  '[Redacted — Admin break-glass required to inspect non-self or legacy/Slack query]';
+export const REDACTED_ANSWER_PLACEHOLDER =
+  '[Redacted — Admin break-glass required to inspect non-self or legacy/Slack response]';
+
+function formatQueryLogForActor<
+  T extends {
+    userUid?: string | null;
+    query: string;
+    answer: string;
+    sources: string[];
+    toolCalls: AgentToolInvocation[];
+  },
+>(
+  row: T,
+  actor: QueryLogActor,
+  options?: { breakGlass?: boolean }
+): T & { redacted: boolean; legacyOwner: boolean } {
+  const legacyOwner = !row.userUid;
+  const shouldRedact =
+    actor.role === 'Admin' &&
+    !options?.breakGlass &&
+    row.userUid !== actor.uid;
+
+  if (!shouldRedact) {
+    return {
+      ...row,
+      redacted: false,
+      legacyOwner,
+    };
+  }
+
+  return {
+    ...row,
+    query: REDACTED_QUERY_PLACEHOLDER,
+    answer: REDACTED_ANSWER_PLACEHOLDER,
+    sources: [],
+    toolCalls: [],
+    redacted: true,
+    legacyOwner,
+  };
+}
+
 export async function recordQueryLog(entry: {
+  userUid?: string | null;
   userHandle?: string;
   channel?: string;
   query: string;
@@ -1775,7 +2232,8 @@ export async function recordQueryLog(entry: {
     const [created] = await db
       .insert(queryLogs)
       .values({
-        userHandle: entry.userHandle || '@workspace-admin',
+        userUid: entry.userUid ?? null,
+        userHandle: entry.userHandle || '@workspace-engineer',
         channel: entry.channel || 'Playground',
         query: entry.query,
         answer: entry.answer,
@@ -1800,6 +2258,7 @@ export async function recordQueryLog(entry: {
     handlePersistenceFailure('recordQueryLog', error);
     const fallbackItem = {
       id: fallbackStore.logs.length + 1,
+      userUid: entry.userUid ?? null,
       userHandle: entry.userHandle || '@workspace-engineer',
       channel: entry.channel || 'Playground',
       query: entry.query,
@@ -1825,21 +2284,31 @@ export async function recordQueryLog(entry: {
   }
 }
 
-export async function getRecentQueryLogs(role: RbacRole) {
-  const allowedTiers = getAllowedTiersForRole(role);
+export async function getRecentQueryLogs(
+  actor: QueryLogActor,
+  options?: { breakGlass?: boolean; limit?: number }
+) {
+  const accessCondition = buildQueryLogAccessCondition(actor);
+  const limit = Math.max(1, Math.min(50, options?.limit ?? 50));
+  const breakGlass = actor.role === 'Admin' && Boolean(options?.breakGlass);
   try {
     await ensureSeedData();
-    return await db
-      .select()
-      .from(queryLogs)
-      .where(inArray(queryLogs.requiredRole, allowedTiers))
+    const baseQuery = db.select().from(queryLogs);
+    const filteredQuery = accessCondition
+      ? baseQuery.where(accessCondition)
+      : baseQuery;
+    const rows = await filteredQuery
       .orderBy(desc(queryLogs.createdAt))
-      .limit(50);
+      .limit(limit);
+    return rows.map((row) =>
+      formatQueryLogForActor(row, actor, { breakGlass })
+    );
   } catch (error) {
     handlePersistenceFailure('getRecentQueryLogs', error);
-    return fallbackStore.logs.filter((l) =>
-      allowedTiers.includes(l.requiredRole)
-    );
+    return fallbackStore.logs
+      .filter((l) => isQueryLogVisibleToActor(l, actor))
+      .slice(0, limit)
+      .map((row) => formatQueryLogForActor(row, actor, { breakGlass }));
   }
 }
 
@@ -1872,23 +2341,24 @@ export async function updateAgentSettingByKey(key: string, enabled: boolean) {
   }
 }
 
-export async function getOverviewPayload(role: RbacRole) {
-  const allowedTiers = getAllowedTiersForRole(role);
+export async function getOverviewPayload(actor: QueryLogActor) {
+  const allowedTiers = getAllowedTiersForRole(actor.role);
+  const queryLogCondition = buildQueryLogAccessCondition(actor);
   try {
     await ensureSeedData();
 
-    const [allDocs, allLogs, settings, cacheEntries] = await Promise.all([
+    const logsBaseQuery = db.select().from(queryLogs);
+    const scopedLogsQuery = queryLogCondition
+      ? logsBaseQuery.where(queryLogCondition)
+      : logsBaseQuery;
+
+    const [allDocs, rawLogs, settings, cacheEntries] = await Promise.all([
       db
         .select()
         .from(documents)
         .where(inArray(documents.accessLevel, allowedTiers))
         .orderBy(desc(documents.createdAt)),
-      db
-        .select()
-        .from(queryLogs)
-        .where(inArray(queryLogs.requiredRole, allowedTiers))
-        .orderBy(desc(queryLogs.createdAt))
-        .limit(30),
+      scopedLogsQuery.orderBy(desc(queryLogs.createdAt)).limit(30),
       db.select().from(agentSettings).orderBy(agentSettings.id),
       db
         .select({ id: semanticCache.id })
@@ -1902,6 +2372,10 @@ export async function getOverviewPayload(role: RbacRole) {
         .orderBy(desc(semanticCache.lastHitAt))
         .limit(50),
     ]);
+
+    const allLogs = rawLogs.map((row) =>
+      formatQueryLogForActor(row, actor, { breakGlass: false })
+    );
 
     const totalChunks = allDocs.reduce((acc, doc) => acc + doc.chunkCount, 0);
 
@@ -1933,16 +2407,16 @@ export async function getOverviewPayload(role: RbacRole) {
       recentDocuments: allDocs.slice(0, 6),
       recentLogs: allLogs.slice(0, 8),
       settings,
-      activeRole: role,
+      activeRole: actor.role,
     };
   } catch (error) {
     handlePersistenceFailure('getOverviewPayload', error);
     const allDocs = fallbackStore.docs.filter((d) =>
       allowedTiers.includes(d.accessLevel)
     );
-    const allLogs = fallbackStore.logs.filter((l) =>
-      allowedTiers.includes(l.requiredRole)
-    );
+    const allLogs = fallbackStore.logs
+      .filter((l) => isQueryLogVisibleToActor(l, actor))
+      .map((row) => formatQueryLogForActor(row, actor, { breakGlass: false }));
     const scopedCacheCount = Array.from(memorySemanticCache.values()).filter(
       (c) =>
         allowedTiers.includes(c.requiredRole) &&
@@ -1961,7 +2435,7 @@ export async function getOverviewPayload(role: RbacRole) {
       recentDocuments: allDocs.slice(0, 6),
       recentLogs: allLogs.slice(0, 8),
       settings: fallbackStore.settings,
-      activeRole: role,
+      activeRole: actor.role,
     };
   }
 }
@@ -2304,6 +2778,42 @@ export async function createOnboardingTrack(params: {
   }
 }
 
+export interface ConnectorActorContext {
+  uid: string;
+  role: RbacRole;
+  isSystemWebhook?: boolean;
+}
+
+export interface UpsertConnectorDocumentResult {
+  documentId: number;
+  title: string;
+  accessLevel: RbacRole;
+  chunksUpserted: number;
+  action: 'inserted' | 'updated';
+  adminOverride: boolean;
+  reclassified: boolean;
+  previousOwnerUid: string | null;
+  previousAccessLevel: RbacRole | null;
+}
+
+function isPgUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { code?: string; cause?: { code?: string } };
+  return err.code === '23505' || err.cause?.code === '23505';
+}
+
+/**
+ * Mission 001.8 (Target A / Decision 2): Data-plane RBAC & owner-enforced transactional connector upsert.
+ * - Matches strictly on composite `(source_type, source_url)` backed by partial unique index
+ *   `documents_source_type_url_uidx` with row-level `FOR UPDATE` locking.
+ * - Enforces owner-only Manager updates: Managers may ONLY update connector documents they own
+ *   (`existingDoc.userId === actor.uid`) and may never downgrade classification or touch Admin docs.
+ * - System webhooks (`isSystemWebhook: true`) may ONLY write `github` Engineer-tier documents owned
+ *   by `'webhook:github'` or legacy `null` (never overwriting user-owned or privileged docs).
+ * - Admin overrides of another user's document or tier reclassification are permitted explicitly
+ *   and returned with `adminOverride` / `reclassified` flags for mandatory audit logging, while
+ *   preserving original `userId` provenance.
+ */
 export async function upsertConnectorDocument(params: {
   title: string;
   sourceType: 'github' | 'gdrive';
@@ -2311,143 +2821,382 @@ export async function upsertConnectorDocument(params: {
   accessLevel?: RbacRole;
   content: string;
   userId?: string | null;
+  actor: ConnectorActorContext;
   metadata?: Record<string, unknown>;
-}) {
+}): Promise<UpsertConnectorDocumentResult> {
   const chunks = splitIntoChunks(params.content, CHUNK_SIZE, CHUNK_OVERLAP);
   if (chunks.length === 0) {
     throw new Error('Connector document content cannot be empty.');
   }
-  const accessLevel = normalizeRbacRole(params.accessLevel || 'Engineer');
+  const requestedLevel = normalizeRbacRole(params.accessLevel || 'Engineer');
+  const actorRole = normalizeRbacRole(params.actor.role);
+  const isSystemWebhook = Boolean(params.actor.isSystemWebhook);
   const cleanTitle = params.title.trim();
   const cleanUrl = params.sourceUrl.trim();
+
+  if (isSystemWebhook) {
+    if (params.sourceType !== 'github' || requestedLevel !== 'Engineer') {
+      throw new AuthorizationError(
+        'RBAC Forbidden: System webhooks may only upsert Engineer-tier GitHub documents.'
+      );
+    }
+  }
+
+  // Enforce ceiling check before any DB/embedding work
+  if (requestedLevel === 'Admin' && actorRole !== 'Admin') {
+    throw new AuthorizationError(
+      'RBAC Forbidden: Only Admin actors may create or classify Admin-tier connector documents.'
+    );
+  }
+  if (!canAccessTier(actorRole, requestedLevel)) {
+    throw new AuthorizationError(
+      `RBAC Forbidden: Actor role (${actorRole}) cannot write document at ${requestedLevel} classification.`
+    );
+  }
+
+  // Pre-compute embeddings outside DB transaction to keep lock duration minimal
+  const preparedChunks: Array<{
+    chunkIndex: number;
+    content: string;
+    embedding: number[];
+    metadata: Record<string, unknown>;
+  }> = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const chunkText = chunks[i];
+    const embedding = await generateEmbedding(`${cleanTitle}\n${chunkText}`);
+    preparedChunks.push({
+      chunkIndex: i,
+      content: chunkText,
+      embedding,
+      metadata: {
+        title: cleanTitle,
+        sourceType: params.sourceType,
+        sourceUrl: cleanUrl,
+      },
+    });
+  }
+
+  const authorizeExistingDocumentUpdate = (existingDoc: {
+    userId: string | null;
+    accessLevel: string;
+  }): {
+    finalAccessLevel: RbacRole;
+    adminOverride: boolean;
+    reclassified: boolean;
+    previousOwnerUid: string | null;
+    previousAccessLevel: RbacRole;
+  } => {
+    const existingLevel = normalizeRbacRole(existingDoc.accessLevel);
+    const existingOwner = existingDoc.userId ?? null;
+
+    if (isSystemWebhook) {
+      if (existingLevel !== 'Engineer') {
+        throw new AuthorizationError(
+          `RBAC Forbidden: System webhook cannot overwrite an existing ${existingLevel}-classified document.`
+        );
+      }
+      if (existingOwner !== null && existingOwner !== 'webhook:github') {
+        throw new AuthorizationError(
+          'RBAC Forbidden: System webhook cannot overwrite a user-owned connector document.'
+        );
+      }
+      return {
+        finalAccessLevel: 'Engineer',
+        adminOverride: false,
+        reclassified: false,
+        previousOwnerUid: existingOwner,
+        previousAccessLevel: existingLevel,
+      };
+    }
+
+    if (actorRole === 'Admin') {
+      const adminOverride = existingOwner !== params.actor.uid;
+      const reclassified = requestedLevel !== existingLevel;
+      return {
+        finalAccessLevel: requestedLevel,
+        adminOverride,
+        reclassified,
+        previousOwnerUid: existingOwner,
+        previousAccessLevel: existingLevel,
+      };
+    }
+
+    // Non-Admin (Manager / Engineer): enforce strict tier + non-downgrade + owner-only updates
+    if (!canAccessTier(actorRole, existingLevel)) {
+      throw new AuthorizationError(
+        `RBAC Forbidden: Actor role (${actorRole}) cannot overwrite an existing ${existingLevel}-classified document.`
+      );
+    }
+    if (!canAccessTier(requestedLevel, existingLevel)) {
+      throw new AuthorizationError(
+        `RBAC Forbidden: Actor role (${actorRole}) cannot downgrade document classification from ${existingLevel} to ${requestedLevel}.`
+      );
+    }
+    if (!existingOwner || existingOwner !== params.actor.uid) {
+      throw new AuthorizationError(
+        `RBAC Forbidden: ${actorRole} actors may only update connector documents they own. Admin override is required for cross-owner updates.`
+      );
+    }
+
+    const finalAccessLevel = maxRbacRole(existingLevel, requestedLevel);
+    return {
+      finalAccessLevel,
+      adminOverride: false,
+      reclassified: finalAccessLevel !== existingLevel,
+      previousOwnerUid: existingOwner,
+      previousAccessLevel: existingLevel,
+    };
+  };
+
+  const runUpsertTransaction = async (): Promise<{
+    result: UpsertConnectorDocumentResult;
+    purgedGeneration: number;
+  }> =>
+    db.transaction(async (tx) => {
+      const existingDocs = await tx
+        .select()
+        .from(documents)
+        .where(
+          and(
+            eq(documents.sourceType, params.sourceType),
+            eq(documents.sourceUrl, cleanUrl)
+          )
+        )
+        .for('update')
+        .limit(1);
+
+      let targetDocId: number;
+      let action: 'inserted' | 'updated' = 'inserted';
+      let finalAccessLevel: RbacRole = requestedLevel;
+      let adminOverride = false;
+      let reclassified = false;
+      let previousOwnerUid: string | null = null;
+      let previousAccessLevel: RbacRole | null = null;
+
+      if (existingDocs.length > 0) {
+        const existingDoc = existingDocs[0];
+        const authz = authorizeExistingDocumentUpdate(existingDoc);
+        finalAccessLevel = authz.finalAccessLevel;
+        adminOverride = authz.adminOverride;
+        reclassified = authz.reclassified;
+        previousOwnerUid = authz.previousOwnerUid;
+        previousAccessLevel = authz.previousAccessLevel;
+
+        targetDocId = existingDoc.id;
+        action = 'updated';
+
+        await tx
+          .update(documents)
+          .set({
+            title: cleanTitle,
+            accessLevel: finalAccessLevel,
+            status: 'Indexed',
+            chunkCount: preparedChunks.length,
+            contentPreview: params.content.trim().slice(0, 260),
+            metadata: {
+              charLength: params.content.length,
+              accessLevel: finalAccessLevel,
+              lastModifiedBy: params.actor.uid,
+              ...(adminOverride ? { adminOverride: true } : {}),
+              ...(params.metadata || {}),
+            },
+          })
+          .where(eq(documents.id, targetDocId));
+
+        await tx
+          .delete(documentChunks)
+          .where(eq(documentChunks.documentId, targetDocId));
+      } else {
+        const [createdDoc] = await tx
+          .insert(documents)
+          .values({
+            userId: params.userId ?? params.actor.uid ?? null,
+            title: cleanTitle,
+            sourceType: params.sourceType,
+            sourceUrl: cleanUrl,
+            status: 'Indexed',
+            accessLevel: finalAccessLevel,
+            chunkCount: preparedChunks.length,
+            contentPreview: params.content.trim().slice(0, 260),
+            metadata: {
+              charLength: params.content.length,
+              accessLevel: finalAccessLevel,
+              lastModifiedBy: params.actor.uid,
+              ...(params.metadata || {}),
+            },
+          })
+          .returning();
+        targetDocId = createdDoc.id;
+      }
+
+      if (preparedChunks.length > 0) {
+        await tx.insert(documentChunks).values(
+          preparedChunks.map((chunk) => ({
+            documentId: targetDocId,
+            chunkIndex: chunk.chunkIndex,
+            content: chunk.content,
+            embedding: chunk.embedding,
+            metadata: {
+              ...chunk.metadata,
+              accessLevel: finalAccessLevel,
+            },
+          }))
+        );
+      }
+
+      // Mission 001.8.7 (F-04): Atomically bump cache generation & clear L2 in the same
+      // transaction as connector upsert/reclassification so rollback leaves cache intact
+      // and commit guarantees zero stale L2 window.
+      const purgedGeneration = await purgeSemanticCacheInTx(tx);
+
+      return {
+        result: {
+          documentId: targetDocId,
+          title: cleanTitle,
+          accessLevel: finalAccessLevel,
+          chunksUpserted: preparedChunks.length,
+          action,
+          adminOverride,
+          reclassified,
+          previousOwnerUid,
+          previousAccessLevel,
+        } satisfies UpsertConnectorDocumentResult,
+        purgedGeneration,
+      };
+    });
 
   try {
     await ensureSeedData();
 
-    const existingDocs = await db
-      .select()
-      .from(documents)
-      .where(eq(documents.sourceUrl, cleanUrl))
-      .limit(1);
-
-    let targetDocId: number;
-    let action: 'inserted' | 'updated' = 'inserted';
-
-    if (existingDocs.length > 0) {
-      targetDocId = existingDocs[0].id;
-      action = 'updated';
-      await db
-        .update(documents)
-        .set({
-          title: cleanTitle,
-          sourceType: params.sourceType,
-          accessLevel,
-          status: 'Indexed',
-          chunkCount: chunks.length,
-          contentPreview: params.content.trim().slice(0, 260),
-          metadata: {
-            charLength: params.content.length,
-            accessLevel,
-            ...(params.metadata || {}),
-          },
-        })
-        .where(eq(documents.id, targetDocId));
-
-      await db
-        .delete(documentChunks)
-        .where(eq(documentChunks.documentId, targetDocId));
-    } else {
-      const [createdDoc] = await db
-        .insert(documents)
-        .values({
-          userId: params.userId ?? null,
-          title: cleanTitle,
-          sourceType: params.sourceType,
-          sourceUrl: cleanUrl,
-          status: 'Indexed',
-          accessLevel,
-          chunkCount: chunks.length,
-          contentPreview: params.content.trim().slice(0, 260),
-          metadata: {
-            charLength: params.content.length,
-            accessLevel,
-            ...(params.metadata || {}),
-          },
-        })
-        .returning();
-      targetDocId = createdDoc.id;
-    }
-
-    const chunkRecords: Array<{
-      documentId: number;
-      chunkIndex: number;
-      content: string;
-      embedding: number[];
-      metadata: Record<string, unknown>;
-    }> = [];
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkText = chunks[i];
-      const embedding = await generateEmbedding(`${cleanTitle}\n${chunkText}`);
-      chunkRecords.push({
-        documentId: targetDocId,
-        chunkIndex: i,
-        content: chunkText,
-        embedding,
-        metadata: {
-          title: cleanTitle,
-          accessLevel,
-          sourceType: params.sourceType,
-          sourceUrl: cleanUrl,
-        },
-      });
-    }
-
-    if (chunkRecords.length > 0) {
-      await db.insert(documentChunks).values(chunkRecords);
-    }
-
-    await purgeSemanticCache();
-
-    return {
-      documentId: targetDocId,
-      title: cleanTitle,
-      chunksUpserted: chunkRecords.length,
-      action,
+    let txOutcome: {
+      result: UpsertConnectorDocumentResult;
+      purgedGeneration: number;
     };
+    try {
+      txOutcome = await runUpsertTransaction();
+    } catch (txErr) {
+      // Handle concurrent first-insert race cleanly: retry once so the second
+      // transaction acquires FOR UPDATE on the newly inserted row and enforces
+      // full owner/RBAC policy rather than leaking a raw 23505 error.
+      if (isPgUniqueViolation(txErr)) {
+        try {
+          txOutcome = await runUpsertTransaction();
+        } catch (retryErr) {
+          if (isPgUniqueViolation(retryErr)) {
+            throw new DocumentConflictError(
+              `Concurrent update conflict on ${params.sourceType} document (${cleanUrl}). Please retry.`
+            );
+          }
+          throw retryErr;
+        }
+      } else {
+        throw txErr;
+      }
+    }
+
+    finalizeSemanticCachePurge(txOutcome.purgedGeneration);
+    return txOutcome.result;
   } catch (error) {
+    // NEVER swallow data-plane AuthorizationError or DocumentConflictError or mask as persistence outage
+    if (error instanceof AuthorizationError || error instanceof DocumentConflictError) {
+      throw error;
+    }
     handlePersistenceFailure('upsertConnectorDocument', error);
+
+    // Dev/test in-memory fallback preserves identical composite-key + owner-only RBAC protection
+    const existingIdx = fallbackStore.docs.findIndex(
+      (d) => d.sourceType === params.sourceType && d.sourceUrl === cleanUrl
+    );
+    if (existingIdx >= 0) {
+      const existingDoc = fallbackStore.docs[existingIdx];
+      const authz = authorizeExistingDocumentUpdate(existingDoc);
+      const finalAccessLevel = authz.finalAccessLevel;
+
+      fallbackStore.docs[existingIdx] = {
+        ...existingDoc,
+        title: cleanTitle,
+        accessLevel: finalAccessLevel,
+        status: 'Indexed',
+        chunkCount: preparedChunks.length,
+        contentPreview: params.content.trim().slice(0, 260),
+        metadata: {
+          charLength: params.content.length,
+          accessLevel: finalAccessLevel,
+          lastModifiedBy: params.actor.uid,
+          ...(authz.adminOverride ? { adminOverride: true } : {}),
+          ...(params.metadata || {}),
+        },
+      };
+
+      for (let i = fallbackStore.chunks.length - 1; i >= 0; i--) {
+        if (fallbackStore.chunks[i].documentId === existingDoc.id) {
+          fallbackStore.chunks.splice(i, 1);
+        }
+      }
+      for (const chunk of preparedChunks) {
+        fallbackStore.chunks.push({
+          id: fallbackStore.getNextChunkId(),
+          documentId: existingDoc.id,
+          chunkIndex: chunk.chunkIndex,
+          content: chunk.content,
+          embedding: chunk.embedding,
+          metadata: { ...chunk.metadata, accessLevel: finalAccessLevel },
+        });
+      }
+      await purgeSemanticCache();
+      return {
+        documentId: existingDoc.id,
+        title: cleanTitle,
+        accessLevel: finalAccessLevel,
+        chunksUpserted: preparedChunks.length,
+        action: 'updated',
+        adminOverride: authz.adminOverride,
+        reclassified: authz.reclassified,
+        previousOwnerUid: authz.previousOwnerUid,
+        previousAccessLevel: authz.previousAccessLevel,
+      };
+    }
+
     const docId = fallbackStore.getNextDocId();
     fallbackStore.docs.unshift({
       id: docId,
-      userId: params.userId ?? null,
+      userId: params.userId ?? params.actor.uid ?? null,
       title: cleanTitle,
       sourceType: params.sourceType,
       sourceUrl: cleanUrl,
       status: 'Indexed',
-      accessLevel,
-      chunkCount: chunks.length,
+      accessLevel: requestedLevel,
+      chunkCount: preparedChunks.length,
       contentPreview: params.content.trim().slice(0, 260),
-      metadata: params.metadata || {},
+      metadata: {
+        charLength: params.content.length,
+        accessLevel: requestedLevel,
+        lastModifiedBy: params.actor.uid,
+        ...(params.metadata || {}),
+      },
       createdAt: new Date(),
     });
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkText = chunks[i];
-      const embedding = await generateEmbedding(`${cleanTitle}\n${chunkText}`);
+    for (const chunk of preparedChunks) {
       fallbackStore.chunks.push({
         id: fallbackStore.getNextChunkId(),
         documentId: docId,
-        chunkIndex: i,
-        content: chunkText,
-        embedding,
-        metadata: { title: cleanTitle, accessLevel },
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        embedding: chunk.embedding,
+        metadata: { ...chunk.metadata, accessLevel: requestedLevel },
       });
     }
     await purgeSemanticCache();
     return {
       documentId: docId,
       title: cleanTitle,
-      chunksUpserted: chunks.length,
-      action: 'inserted' as const,
+      accessLevel: requestedLevel,
+      chunksUpserted: preparedChunks.length,
+      action: 'inserted',
+      adminOverride: false,
+      reclassified: false,
+      previousOwnerUid: null,
+      previousAccessLevel: null,
     };
   }
 }
@@ -2457,7 +3206,7 @@ export async function recordConnectorSyncLog(params: {
   target: string;
   branchOrFolder?: string;
   triggerType: 'oauth_sync' | 'webhook_push' | 'manual_sync' | 'drive_import';
-  status: 'Synced' | 'Skipped' | 'Failed' | 'Completed';
+  status: 'Synced' | 'Skipped' | 'PartialFailure' | 'Failed' | 'Completed';
   filesProcessed: number;
   chunksUpserted: number;
   commitSha?: string | null;
@@ -2800,29 +3549,63 @@ export async function createOAuthState(params: {
 }
 
 /**
- * Atomic single-use OAuth state consumption across concurrent requests and replicas.
- * SQL UPDATE ... WHERE state_hash = $1 AND consumed_at IS NULL AND expires_at > NOW() RETURNING *
- * guarantees at most ONE callback invocation can ever consume a state.
+ * Mission 001.8 (NEW-009): Atomic single-use OAuth state consumption bound to `expectedBindingHash`
+ * in the SQL WHERE predicate.
+ * - Guarantees at most ONE callback invocation can ever consume a state.
+ * - Guarantees a mismatched browser-binding cookie NEVER consumes a legitimate user's active state!
  */
 export async function consumeOAuthStateAtomic(
-  stateHash: string
-): Promise<ConsumedOAuthState | null> {
+  stateHash: string,
+  expectedBindingHash?: string
+): Promise<{
+  state: ConsumedOAuthState | null;
+  bindingMismatch: boolean;
+}> {
   const now = new Date();
   try {
-    const updated = await db
-      .update(oauthStates)
-      .set({ consumedAt: now })
-      .where(
-        and(
+    const whereClause = expectedBindingHash
+      ? and(
           eq(oauthStates.stateHash, stateHash),
+          eq(oauthStates.bindingHash, expectedBindingHash),
           isNull(oauthStates.consumedAt),
           gt(oauthStates.expiresAt, now)
         )
-      )
+      : and(
+          eq(oauthStates.stateHash, stateHash),
+          isNull(oauthStates.consumedAt),
+          gt(oauthStates.expiresAt, now)
+        );
+
+    const updated = await db
+      .update(oauthStates)
+      .set({ consumedAt: now })
+      .where(whereClause)
       .returning();
 
     const row = updated[0];
-    if (!row) return null;
+    if (!row) {
+      if (expectedBindingHash) {
+        // Read-only check (no mutation) to distinguish binding mismatch from missing/expired state
+        const existingUnconsumed = await db
+          .select({
+            actorUid: oauthStates.actorUid,
+            actorRole: oauthStates.actorRole,
+          })
+          .from(oauthStates)
+          .where(
+            and(
+              eq(oauthStates.stateHash, stateHash),
+              isNull(oauthStates.consumedAt),
+              gt(oauthStates.expiresAt, now)
+            )
+          )
+          .limit(1);
+        if (existingUnconsumed.length > 0) {
+          return { state: null, bindingMismatch: true };
+        }
+      }
+      return { state: null, bindingMismatch: false };
+    }
 
     const codeVerifier = decryptSecret(
       row.codeVerifierEnc,
@@ -2830,31 +3613,44 @@ export async function consumeOAuthStateAtomic(
     );
 
     return {
-      stateHash: row.stateHash,
-      provider: row.provider,
-      actorUid: row.actorUid,
-      actorRole: normalizeRbacRole(row.actorRole),
-      bindingHash: row.bindingHash,
-      codeVerifierEnc: row.codeVerifierEnc,
-      codeVerifier,
-      targetOrigin: row.targetOrigin,
-      redirectUri: row.redirectUri,
-      createdAt: row.createdAt,
-      expiresAt: row.expiresAt,
-      consumedAt: row.consumedAt,
+      bindingMismatch: false,
+      state: {
+        stateHash: row.stateHash,
+        provider: row.provider,
+        actorUid: row.actorUid,
+        actorRole: normalizeRbacRole(row.actorRole),
+        bindingHash: row.bindingHash,
+        codeVerifierEnc: row.codeVerifierEnc,
+        codeVerifier,
+        targetOrigin: row.targetOrigin,
+        redirectUri: row.redirectUri,
+        createdAt: row.createdAt,
+        expiresAt: row.expiresAt,
+        consumedAt: row.consumedAt,
+      },
     };
   } catch (error) {
+    if (error instanceof TokenDecryptionError) {
+      return { state: null, bindingMismatch: false };
+    }
     handlePersistenceFailure('consumeOAuthStateAtomic', error);
     const existing = fallbackStore.oauthStates.get(stateHash);
     if (!existing || existing.consumedAt !== null || existing.expiresAt <= now) {
-      return null;
+      return { state: null, bindingMismatch: false };
+    }
+    if (expectedBindingHash && existing.bindingHash !== expectedBindingHash) {
+      // Do NOT consume valid state on mismatched cookie!
+      return { state: null, bindingMismatch: true };
     }
     existing.consumedAt = now;
     const codeVerifier = decryptSecret(
       existing.codeVerifierEnc,
       `oauth_state:${existing.stateHash}`
     );
-    return { ...existing, codeVerifier };
+    return {
+      bindingMismatch: false,
+      state: { ...existing, codeVerifier },
+    };
   }
 }
 
@@ -2875,10 +3671,11 @@ export interface UserConnectorConnection {
   userUid: string;
   provider: 'github' | 'gdrive';
   externalUsername: string;
-  accessToken: string;
+  accessToken: string | null;
   refreshToken: string | null;
   tokenExpiresAt: Date | null;
   status: 'connected' | 'revoked' | 'error';
+  reconnectRequired?: boolean;
   connectedAt: string;
 }
 
@@ -2947,11 +3744,18 @@ export async function upsertUserConnectorConnection(params: {
   }
 }
 
+/**
+ * Mission 001.8 (NEW-009): Decryption failures are handled cleanly outside the DB persistence
+ * catch block so key rotation / corrupted ciphertext surfaces `reconnectRequired: true`
+ * rather than falsely reporting a PostgreSQL 503 outage.
+ */
 export async function getUserConnectorConnection(
   userUid: string,
   provider: 'github' | 'gdrive'
 ): Promise<UserConnectorConnection | null> {
   const aad = `${userUid}:${provider}`;
+  let storedRow: StoredConnectorConnectionRecord | null = null;
+
   try {
     const rows = await db
       .select()
@@ -2966,38 +3770,70 @@ export async function getUserConnectorConnection(
       .limit(1);
 
     const row = rows[0];
-    if (!row) return null;
+    if (row) {
+      storedRow = {
+        userUid: row.userUid,
+        provider,
+        externalUsername: row.externalUsername,
+        encryptedAccessToken: row.encryptedAccessToken,
+        encryptedRefreshToken: row.encryptedRefreshToken,
+        tokenExpiresAt: row.tokenExpiresAt,
+        status: row.status as 'connected' | 'revoked' | 'error',
+        lastError: row.lastError,
+        connectedAt: row.connectedAt,
+        updatedAt: row.updatedAt,
+      };
+    }
+  } catch (error) {
+    handlePersistenceFailure('getUserConnectorConnection', error);
+    const fallback = fallbackStore.userConnectorConnections.get(aad);
+    if (fallback && fallback.status === 'connected') {
+      storedRow = fallback;
+    }
+  }
 
-    const accessToken = decryptSecret(row.encryptedAccessToken, aad);
-    const refreshToken = row.encryptedRefreshToken
-      ? decryptSecret(row.encryptedRefreshToken, aad)
+  if (!storedRow) return null;
+
+  try {
+    const accessToken = decryptSecret(storedRow.encryptedAccessToken, aad);
+    const refreshToken = storedRow.encryptedRefreshToken
+      ? decryptSecret(storedRow.encryptedRefreshToken, aad)
       : null;
 
     return {
-      userUid: row.userUid,
+      userUid: storedRow.userUid,
       provider,
-      externalUsername: row.externalUsername,
+      externalUsername: storedRow.externalUsername,
       accessToken,
       refreshToken,
-      tokenExpiresAt: row.tokenExpiresAt,
-      status: row.status as 'connected' | 'revoked' | 'error',
-      connectedAt: row.connectedAt.toISOString(),
+      tokenExpiresAt: storedRow.tokenExpiresAt,
+      status: storedRow.status,
+      reconnectRequired: false,
+      connectedAt: storedRow.connectedAt.toISOString(),
     };
-  } catch (error) {
-    handlePersistenceFailure('getUserConnectorConnection', error);
-    const stored = fallbackStore.userConnectorConnections.get(aad);
-    if (!stored || stored.status !== 'connected') return null;
+  } catch (err) {
+    emitStructuredLog({
+      level: 'warn',
+      component: 'api',
+      event: 'connector.token_decrypt_failed',
+      metadata: {
+        provider,
+        actorUid: userUid,
+        errorType: err instanceof Error ? err.name : 'UnknownError',
+      },
+      message: `Stored ${provider} connector token could not be decrypted; user reconnection required.`,
+    });
+
     return {
-      userUid: stored.userUid,
+      userUid: storedRow.userUid,
       provider,
-      externalUsername: stored.externalUsername,
-      accessToken: decryptSecret(stored.encryptedAccessToken, aad),
-      refreshToken: stored.encryptedRefreshToken
-        ? decryptSecret(stored.encryptedRefreshToken, aad)
-        : null,
-      tokenExpiresAt: stored.tokenExpiresAt,
-      status: stored.status,
-      connectedAt: stored.connectedAt.toISOString(),
+      externalUsername: storedRow.externalUsername,
+      accessToken: null,
+      refreshToken: null,
+      tokenExpiresAt: storedRow.tokenExpiresAt,
+      status: 'error',
+      reconnectRequired: true,
+      connectedAt: storedRow.connectedAt.toISOString(),
     };
   }
 }
@@ -3022,6 +3858,127 @@ export async function revokeUserConnectorConnection(
     handlePersistenceFailure('revokeUserConnectorConnection', error);
     const existed = fallbackStore.userConnectorConnections.delete(aad);
     return { revoked: existed };
+  }
+}
+
+/**
+ * Mission 001.8 (NEW-003): Persistent Single-Use Confirmation Store for Side-Effecting Agentic Tools
+ */
+export interface ToolConfirmationRecord {
+  confirmationId: string;
+  actorUid: string;
+  actorRole: RbacRole;
+  toolName: string;
+  argsHash: string;
+  validatedArgs: Record<string, unknown>;
+  expiresAt: Date;
+  consumedAt: Date | null;
+  createdAt: Date;
+}
+
+export async function createToolConfirmation(params: {
+  confirmationIdHash: string;
+  actorUid: string;
+  actorRole: RbacRole;
+  toolName: string;
+  argsHash: string;
+  validatedArgs: Record<string, unknown>;
+  expiresAt: Date;
+}): Promise<void> {
+  const now = new Date();
+  try {
+    await db
+      .delete(toolConfirmations)
+      .where(lt(toolConfirmations.expiresAt, now));
+    await db.insert(toolConfirmations).values({
+      confirmationId: params.confirmationIdHash,
+      actorUid: params.actorUid,
+      actorRole: params.actorRole,
+      toolName: params.toolName,
+      argsHash: params.argsHash,
+      validatedArgs: params.validatedArgs,
+      expiresAt: params.expiresAt,
+      consumedAt: null,
+    });
+  } catch (error) {
+    handlePersistenceFailure('createToolConfirmation', error);
+    for (const [k, v] of fallbackStore.toolConfirmations.entries()) {
+      if (v.expiresAt <= now) {
+        fallbackStore.toolConfirmations.delete(k);
+      }
+    }
+    fallbackStore.toolConfirmations.set(params.confirmationIdHash, {
+      confirmationId: params.confirmationIdHash,
+      actorUid: params.actorUid,
+      actorRole: params.actorRole,
+      toolName: params.toolName,
+      argsHash: params.argsHash,
+      validatedArgs: params.validatedArgs,
+      expiresAt: params.expiresAt,
+      consumedAt: null,
+      createdAt: now,
+    });
+  }
+}
+
+/**
+ * Atomic single-use confirmation consumption bound to (confirmationIdHash, actorUid, toolName, argsHash)
+ * with TTL enforcement (`expires_at > NOW() AND consumed_at IS NULL`).
+ */
+export async function consumeToolConfirmationAtomic(params: {
+  confirmationIdHash: string;
+  actorUid: string;
+  toolName: string;
+  argsHash: string;
+}): Promise<ToolConfirmationRecord | null> {
+  const now = new Date();
+  try {
+    const updated = await db
+      .update(toolConfirmations)
+      .set({ consumedAt: now })
+      .where(
+        and(
+          eq(toolConfirmations.confirmationId, params.confirmationIdHash),
+          eq(toolConfirmations.actorUid, params.actorUid),
+          eq(toolConfirmations.toolName, params.toolName),
+          eq(toolConfirmations.argsHash, params.argsHash),
+          isNull(toolConfirmations.consumedAt),
+          gt(toolConfirmations.expiresAt, now)
+        )
+      )
+      .returning();
+
+    const row = updated[0];
+    if (!row) return null;
+
+    return {
+      confirmationId: row.confirmationId,
+      actorUid: row.actorUid,
+      actorRole: normalizeRbacRole(row.actorRole),
+      toolName: row.toolName,
+      argsHash: row.argsHash,
+      validatedArgs: (row.validatedArgs as Record<string, unknown>) || {},
+      expiresAt: row.expiresAt,
+      consumedAt: row.consumedAt,
+      createdAt: row.createdAt,
+    };
+  } catch (error) {
+    handlePersistenceFailure('consumeToolConfirmationAtomic', error);
+    const existing = fallbackStore.toolConfirmations.get(
+      params.confirmationIdHash
+    );
+    if (
+      !existing ||
+      existing.consumedAt !== null ||
+      existing.expiresAt <= now ||
+      existing.actorUid !== params.actorUid ||
+      existing.toolName !== params.toolName ||
+      existing.argsHash !== params.argsHash
+    ) {
+      return null;
+    }
+    existing.consumedAt = now;
+    return { ...existing };
   }
 }
 

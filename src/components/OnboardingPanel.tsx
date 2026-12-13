@@ -659,13 +659,10 @@ export function OnboardingPanel({
                 Playground.
               </p>
               <p className="text-xs text-slate-400">
-                Switch to <strong className="text-white">Manager</strong> or{' '}
-                <strong className="text-white">Admin</strong> in the top header
-                bar to unlock the multi-engineer{' '}
-                <strong className="text-white">
-                  Manager Cohort Visibility Matrix
-                </strong>{' '}
-                and assign new curriculum milestones.
+                Cohort-wide visibility and curriculum milestone assignment
+                require <strong className="text-white">Manager</strong> or{' '}
+                <strong className="text-white">Admin</strong> clearance assigned
+                by a workspace administrator via authoritative server-side RBAC.
               </p>
             </div>
           )}

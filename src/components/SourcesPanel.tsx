@@ -62,7 +62,7 @@ export function SourcesPanel({
           setTitle(inferredTitle);
         }
         setSourceType('file');
-        setSourceUrl(`file://${file.name}`);
+        setSourceUrl('');
         setContent(text);
         setFeedback({
           type: 'success',

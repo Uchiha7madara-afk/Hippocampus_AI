@@ -2,6 +2,7 @@ import fs from 'fs';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
+import { emitStructuredLog, sanitizeStringForLogs } from '../lib/logger.ts';
 
 export type AppDatabase = NodePgDatabase<typeof schema>;
 
@@ -98,7 +99,13 @@ export const createPool = (): Pool => {
     global._postgresPool = new Pool(config);
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err.message);
+      emitStructuredLog({
+        level: 'error',
+        component: 'db',
+        event: 'db.pool_idle_error',
+        message: `Unexpected error on idle SQL pool client: ${sanitizeStringForLogs(err.message)}`,
+        metadata: { errorType: err.name || 'Error' },
+      });
     });
   }
   return global._postgresPool;

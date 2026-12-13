@@ -4,10 +4,6 @@ import {
   Check,
   ChevronDown,
   Database,
-  FileText,
-  MessageSquare,
-  Sliders,
-  Terminal,
 } from 'lucide-react';
 import { AgentSettingItem, WorkspaceTab } from '../types/app.ts';
 

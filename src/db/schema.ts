@@ -1,5 +1,6 @@
 import { relations, sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   index,
   integer,
@@ -48,6 +49,9 @@ export const documents = pgTable(
   (table) => [
     index('documents_access_level_idx').on(table.accessLevel),
     index('documents_source_url_idx').on(table.sourceUrl),
+    uniqueIndex('documents_source_type_url_uidx')
+      .on(table.sourceType, table.sourceUrl)
+      .where(sql`${table.sourceUrl} IS NOT NULL`),
   ]
 );
 
@@ -67,29 +71,43 @@ export const documentChunks = pgTable(
   (table) => [index('document_chunks_document_id_idx').on(table.documentId)]
 );
 
-export const queryLogs = pgTable('query_logs', {
-  id: serial('id').primaryKey(),
-  userHandle: text('user_handle').default('@alex.chen').notNull(),
-  channel: text('channel').default('Playground').notNull(),
-  query: text('query').notNull(),
-  answer: text('answer').notNull(),
-  sources: jsonb('sources').$type<string[]>().default([]).notNull(),
-  sourcesCited: integer('sources_cited').default(0).notNull(),
-  confidence: integer('confidence').default(92).notNull(),
-  latencyMs: integer('latency_ms').default(850).notNull(),
-  resolved: boolean('resolved').default(true).notNull(),
-  cacheHit: boolean('cache_hit').default(false).notNull(),
-  promptTokens: integer('prompt_tokens').default(0).notNull(),
-  completionTokens: integer('completion_tokens').default(0).notNull(),
-  totalTokens: integer('total_tokens').default(0).notNull(),
-  searchMode: text('search_mode').default('hybrid_rrf').notNull(),
-  requiredRole: text('required_role').default('Engineer').notNull(), // 'Admin' | 'Manager' | 'Engineer'
-  toolCalls: jsonb('tool_calls')
-    .$type<AgentToolInvocation[]>()
-    .default([])
-    .notNull(),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const queryLogs = pgTable(
+  'query_logs',
+  {
+    id: serial('id').primaryKey(),
+    userUid: text('user_uid'), // Immutable Firebase UID (null for legacy/Slack rows; NEW-002)
+    userHandle: text('user_handle').default('@alex.chen').notNull(),
+    channel: text('channel').default('Playground').notNull(),
+    query: text('query').notNull(),
+    answer: text('answer').notNull(),
+    sources: jsonb('sources').$type<string[]>().default([]).notNull(),
+    sourcesCited: integer('sources_cited').default(0).notNull(),
+    confidence: integer('confidence').default(92).notNull(),
+    latencyMs: integer('latency_ms').default(850).notNull(),
+    resolved: boolean('resolved').default(true).notNull(),
+    cacheHit: boolean('cache_hit').default(false).notNull(),
+    promptTokens: integer('prompt_tokens').default(0).notNull(),
+    completionTokens: integer('completion_tokens').default(0).notNull(),
+    totalTokens: integer('total_tokens').default(0).notNull(),
+    searchMode: text('search_mode').default('hybrid_rrf').notNull(),
+    requiredRole: text('required_role').default('Engineer').notNull(), // 'Admin' | 'Manager' | 'Engineer'
+    toolCalls: jsonb('tool_calls')
+      .$type<AgentToolInvocation[]>()
+      .default([])
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('query_logs_user_uid_created_at_idx').on(
+      table.userUid,
+      table.createdAt
+    ),
+    index('query_logs_required_role_created_at_idx').on(
+      table.requiredRole,
+      table.createdAt
+    ),
+  ]
+);
 
 /**
  * Mission 001.6 (AUD-001): Strictly Authorization-Scoped Semantic Cache
@@ -125,6 +143,18 @@ export const semanticCache = pgTable(
     ),
   ]
 );
+
+/**
+ * Mission 001.8.5 (F-04): Dedicated Database-Backed Semantic Cache Generation Table
+ * Keeps generation tracking outside `semantic_cache` so it can never be matched in
+ * similarity lookups. Coordinates atomic invalidation across concurrent requests
+ * and horizontally scaled instances via PostgreSQL row-level locking.
+ */
+export const semanticCacheGenerations = pgTable('semantic_cache_generations', {
+  scope: text('scope').primaryKey(),
+  generation: bigint('generation', { mode: 'number' }).default(1).notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
 
 export const agentSettings = pgTable('agent_settings', {
   id: serial('id').primaryKey(),
@@ -281,6 +311,33 @@ export const userConnectorConnections = pgTable(
       table.userUid,
       table.provider
     ),
+  ]
+);
+
+/**
+ * Mission 001.8 (NEW-003): Persistent Single-Use Confirmation Store for Side-Effecting Agentic Tools
+ * Stores SHA-256 hash of confirmation token bound strictly to actorUid, toolName, and canonicalized argsHash.
+ */
+export const toolConfirmations = pgTable(
+  'tool_confirmations',
+  {
+    id: serial('id').primaryKey(),
+    confirmationId: text('confirmation_id').notNull().unique(),
+    actorUid: text('actor_uid').notNull(),
+    actorRole: text('actor_role').notNull(),
+    toolName: text('tool_name').notNull(),
+    argsHash: text('args_hash').notNull(),
+    validatedArgs: jsonb('validated_args')
+      .$type<Record<string, unknown>>()
+      .default({})
+      .notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    consumedAt: timestamp('consumed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('tool_confirmations_expires_at_idx').on(table.expiresAt),
+    index('tool_confirmations_actor_uid_idx').on(table.actorUid),
   ]
 );
 

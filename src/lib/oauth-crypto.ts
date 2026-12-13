@@ -54,6 +54,15 @@ export function isTokenEncryptionConfigured(): boolean {
   }
 }
 
+export class TokenDecryptionError extends Error {
+  readonly isTokenDecryptionError = true;
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'TokenDecryptionError';
+  }
+}
+
 function resolveEncryptionKey(): Buffer {
   const raw = process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY;
   if (!isPlaceholderSecret(raw)) {
@@ -68,6 +77,26 @@ function resolveEncryptionKey(): Buffer {
     ephemeralEncryptionKey = crypto.randomBytes(32);
   }
   return ephemeralEncryptionKey;
+}
+
+/**
+ * NEW-009: Key rotation ring — tries active CONNECTOR_TOKEN_ENCRYPTION_KEY first,
+ * then CONNECTOR_TOKEN_ENCRYPTION_KEY_PREVIOUS (when configured) for zero-downtime key rotation.
+ */
+function resolveDecryptionKeys(): Buffer[] {
+  const keys: Buffer[] = [resolveEncryptionKey()];
+  const prevRaw = process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY_PREVIOUS;
+  if (!isPlaceholderSecret(prevRaw)) {
+    try {
+      const prevKey = parseAes256Key(prevRaw!);
+      if (!prevKey.equals(keys[0])) {
+        keys.push(prevKey);
+      }
+    } catch {
+      // Ignore malformed optional previous key during decryption fallback
+    }
+  }
+  return keys;
 }
 
 function resolveCookieSigningKey(): Buffer {
@@ -92,6 +121,35 @@ function resolveCookieSigningKey(): Buffer {
     ephemeralCookieSigningKey = crypto.randomBytes(32);
   }
   return ephemeralCookieSigningKey;
+}
+
+function resolveCookieVerificationKeys(): Buffer[] {
+  const keys: Buffer[] = [resolveCookieSigningKey()];
+  const prevExplicit = process.env.OAUTH_STATE_COOKIE_SECRET_PREVIOUS;
+  if (!isPlaceholderSecret(prevExplicit) && prevExplicit!.trim().length >= 32) {
+    const k = crypto
+      .createHash('sha256')
+      .update(prevExplicit!.trim(), 'utf8')
+      .digest();
+    if (!keys.some((existing) => existing.equals(k))) {
+      keys.push(k);
+    }
+  }
+  const prevEnc = process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY_PREVIOUS;
+  if (!isPlaceholderSecret(prevEnc)) {
+    try {
+      const k = crypto
+        .createHmac('sha256', parseAes256Key(prevEnc!))
+        .update('hippocampus:oauth_binding_cookie:v1')
+        .digest();
+      if (!keys.some((existing) => existing.equals(k))) {
+        keys.push(k);
+      }
+    } catch {
+      // Ignore malformed optional previous key
+    }
+  }
+  return keys;
 }
 
 export function sha256Hex(value: string): string {
@@ -150,29 +208,50 @@ export function encryptSecret(plaintext: string, aad?: string): string {
 export function decryptSecret(encoded: string, aad?: string): string {
   const parts = encoded.split('.');
   if (parts.length !== 4 || parts[0] !== CIPHERTEXT_PREFIX) {
-    throw new Error('Malformed encrypted token payload.');
+    throw new TokenDecryptionError('Malformed encrypted token payload.');
   }
-  const key = resolveEncryptionKey();
   const iv = Buffer.from(parts[1], 'base64url');
   const authTag = Buffer.from(parts[2], 'base64url');
   const ciphertext = Buffer.from(parts[3], 'base64url');
 
   if (iv.length !== GCM_IV_BYTES || authTag.length !== GCM_TAG_BYTES) {
-    throw new Error('Invalid encrypted token parameters.');
+    throw new TokenDecryptionError('Invalid encrypted token parameters.');
   }
 
-  const decipher = crypto.createDecipheriv(GCM_ALGO, key, iv, {
-    authTagLength: GCM_TAG_BYTES,
-  });
-  if (aad) {
-    decipher.setAAD(Buffer.from(aad, 'utf8'));
+  let keys: Buffer[];
+  try {
+    keys = resolveDecryptionKeys();
+  } catch (err) {
+    throw new TokenDecryptionError(
+      'Token encryption key is not configured for decryption.',
+      { cause: err }
+    );
   }
-  decipher.setAuthTag(authTag);
-  const decrypted = Buffer.concat([
-    decipher.update(ciphertext),
-    decipher.final(),
-  ]);
-  return decrypted.toString('utf8');
+
+  let lastError: unknown;
+  for (const key of keys) {
+    try {
+      const decipher = crypto.createDecipheriv(GCM_ALGO, key, iv, {
+        authTagLength: GCM_TAG_BYTES,
+      });
+      if (aad) {
+        decipher.setAAD(Buffer.from(aad, 'utf8'));
+      }
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([
+        decipher.update(ciphertext),
+        decipher.final(),
+      ]);
+      return decrypted.toString('utf8');
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw new TokenDecryptionError(
+    'Unable to decrypt stored connector token with active or previous encryption keys.',
+    { cause: lastError }
+  );
 }
 
 /**
@@ -201,25 +280,27 @@ export function verifyOAuthBindingCookie(
   }
 
   try {
-    const key = resolveCookieSigningKey();
-    const expectedSig = crypto
-      .createHmac('sha256', key)
-      .update(`gh-oauth-bind:${nonce}`, 'utf8')
-      .digest('base64url');
-
     const providedBuf = Buffer.from(providedSig, 'utf8');
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    if (providedBuf.length !== expectedBuf.length) {
-      return { valid: false };
+    const keys = resolveCookieVerificationKeys();
+    for (const key of keys) {
+      const expectedSig = crypto
+        .createHmac('sha256', key)
+        .update(`gh-oauth-bind:${nonce}`, 'utf8')
+        .digest('base64url');
+
+      const expectedBuf = Buffer.from(expectedSig, 'utf8');
+      if (
+        providedBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(providedBuf, expectedBuf)
+      ) {
+        return {
+          valid: true,
+          nonce,
+          bindingHash: sha256Hex(nonce),
+        };
+      }
     }
-    if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) {
-      return { valid: false };
-    }
-    return {
-      valid: true,
-      nonce,
-      bindingHash: sha256Hex(nonce),
-    };
+    return { valid: false };
   } catch {
     return { valid: false };
   }

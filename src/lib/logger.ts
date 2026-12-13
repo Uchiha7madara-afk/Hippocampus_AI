@@ -46,7 +46,10 @@ const SENSITIVE_KEY_PATTERN =
   /(token|secret|password|passwd|api[_-]?key|authorization|cookie|private[_-]?key|signature|credential|raw[_-]?body|rawbody|verifier|encryption[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|content|answer|queryembedding|query[_-]?preview|query[_-]?text)/i;
 
 const TOKEN_VALUE_PATTERN =
-  /(Bearer\s+[A-Za-z0-9\-._~+/]+=*|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9]{20,}|v0=[a-f0-9]{64}|sha256=[a-f0-9]{64}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)/gi;
+  /(Bearer\s+[A-Za-z0-9\-._~+/]+=*|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|ya29\.[A-Za-z0-9._-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9]{20,}|v0=[a-f0-9]{64}|sha256=[a-f0-9]{64}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)/gi;
+
+const CREDENTIALED_URI_PATTERN =
+  /\b((?:postgres(?:ql)?|mysql|mariadb|redis(?:s)?|mongodb(?:\+srv)?|amqps?|https?):\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi;
 
 const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{4,64}$/;
 
@@ -59,7 +62,9 @@ export function sanitizeRequestId(raw?: string | string[]): string {
 }
 
 export function sanitizeStringForLogs(value: string): string {
-  return value.replace(TOKEN_VALUE_PATTERN, '[REDACTED]');
+  return value
+    .replace(CREDENTIALED_URI_PATTERN, '$1[REDACTED]$3')
+    .replace(TOKEN_VALUE_PATTERN, '[REDACTED]');
 }
 
 export function sanitizeAuditMetadata(
@@ -84,13 +89,21 @@ export function sanitizeAuditMetadata(
     ) {
       safe[key] = value;
     } else if (Array.isArray(value)) {
-      safe[key] = value.slice(0, 20).map((item) =>
-        typeof item === 'string'
-          ? sanitizeStringForLogs(item).slice(0, 120)
-          : typeof item === 'number' || typeof item === 'boolean'
-            ? item
-            : '[OBJECT]'
-      );
+      safe[key] = value.slice(0, 20).map((item) => {
+        if (typeof item === 'string') {
+          return sanitizeStringForLogs(item).slice(0, 120);
+        }
+        if (typeof item === 'number' || typeof item === 'boolean' || item === null) {
+          return item;
+        }
+        if (typeof item === 'object' && depth < 4) {
+          return sanitizeAuditMetadata(
+            item as Record<string, unknown>,
+            depth + 1
+          );
+        }
+        return '[OBJECT]';
+      });
     } else if (typeof value === 'object') {
       safe[key] = sanitizeAuditMetadata(
         value as Record<string, unknown>,

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express, {
   type Express,
   type Request,
@@ -11,6 +12,8 @@ import {
   type AuthRequest,
 } from './middleware/auth.ts';
 import {
+  AuthorizationError,
+  DocumentConflictError,
   PersistenceError,
   consumeOAuthStateAtomic,
   createOAuthState,
@@ -24,6 +27,7 @@ import {
   getOverviewPayload,
   getRecentQueryLogs,
   getSecurityAuditLogs,
+  getSemanticCacheGeneration,
   getSemanticCacheTelemetry,
   getUserByUid,
   getUserConnectorConnection,
@@ -46,15 +50,21 @@ import {
   upsertUserConnectorConnection,
 } from './db/queries.ts';
 import {
-  convertGoogleDocToMarkdown,
+  GithubPathValidationError,
+  GoogleDriveAuthError,
+  GoogleDriveValidationError,
+  UpstreamConnectorError,
   fetchGithubRepositoryDocs,
-  type GoogleDocStructuralResponse,
   listGoogleDriveDocuments,
   pullGoogleDriveDocumentAsMarkdown,
   verifyGithubWebhookSignatureDetailed,
 } from './lib/connectors.ts';
-import { SCOPES as GOOGLE_WORKSPACE_SCOPES } from './lib/firebase.ts';
-import { executeEnterpriseTool, synthesizeRagAnswer } from './lib/ai.ts';
+import { GOOGLE_WORKSPACE_SCOPES } from './lib/google-scopes.ts';
+import {
+  synthesizeRagAnswer,
+  type GeminiGenerateClient,
+} from './lib/ai.ts';
+import { authorizeAndExecuteTool, TOOL_POLICY_REGISTRY } from './lib/tools.ts';
 import {
   buildWelcomeMessage,
   type SlackEventPayload,
@@ -75,13 +85,13 @@ import {
 import {
   ALLOWED_SETTING_KEYS,
   assertSafeProductionConfig,
+  authorizeGithubRepoSync,
   ChatQueryRequestSchema,
   ClientErrorTelemetrySchema,
   CreateOnboardingTrackSchema,
   DevGithubWebhookSimulateSchema,
   ExecuteToolRequestSchema,
   GdriveImportRequestSchema,
-  getAllowedGithubRepos,
   getAllowedOrigins,
   getAllowedTiersForRole,
   getEnvValidationReport,
@@ -90,7 +100,9 @@ import {
   GithubWebhookPayloadSchema,
   IngestDocumentRequestSchema,
   isBootstrapAdminIdentity,
+  maxRbacRole,
   normalizeRbacRole,
+  QueryLogBreakGlassRequestSchema,
   type RbacRole,
   SlackEventPayloadSchema,
   ToggleOnboardingProgressSchema,
@@ -109,7 +121,6 @@ import {
   serializeJsonForScript,
   sha256Hex,
   signOAuthBindingCookie,
-  timingSafeHashEquals,
   verifyOAuthBindingCookie,
 } from './lib/oauth-crypto.ts';
 import type { HybridSearchMode } from './types/app.ts';
@@ -118,6 +129,10 @@ export interface AppServerOptions {
   authOptions?: AuthMiddlewareOptions;
   githubWebhookFetcher?: typeof fetchGithubRepositoryDocs;
   githubOAuthExchangeFetcher?: typeof fetch;
+  googleDriveFetcher?: typeof fetch;
+  googleDriveTimeoutMs?: number;
+  ragAiClient?: GeminiGenerateClient | null;
+  upsertConnectorDoc?: typeof upsertConnectorDocument;
 }
 
 interface RawBodyRequest extends AuthRequest {
@@ -141,12 +156,343 @@ function isPersistenceFailure(error: unknown): boolean {
   );
 }
 
+function isAuthorizationFailure(error: unknown): error is AuthorizationError {
+  return (
+    error instanceof AuthorizationError ||
+    Boolean(
+      (error as { isAuthorizationError?: boolean } | null)?.isAuthorizationError
+    )
+  );
+}
+
+function isDocumentConflictFailure(
+  error: unknown
+): error is DocumentConflictError {
+  return (
+    error instanceof DocumentConflictError ||
+    Boolean(
+      (error as { isDocumentConflictError?: boolean } | null)
+        ?.isDocumentConflictError
+    )
+  );
+}
+
+function isGithubPathValidationFailure(
+  error: unknown
+): error is GithubPathValidationError {
+  return (
+    error instanceof GithubPathValidationError ||
+    Boolean(
+      (error as { isGithubPathValidationError?: boolean } | null)
+        ?.isGithubPathValidationError
+    )
+  );
+}
+
+function isUpstreamConnectorFailure(
+  error: unknown
+): error is UpstreamConnectorError {
+  return (
+    error instanceof UpstreamConnectorError ||
+    Boolean(
+      (error as { isUpstreamConnectorError?: boolean } | null)
+        ?.isUpstreamConnectorError
+    )
+  );
+}
+
+function isGoogleDriveAuthFailure(
+  error: unknown
+): error is GoogleDriveAuthError {
+  return (
+    error instanceof GoogleDriveAuthError ||
+    Boolean(
+      (error as { isGoogleDriveAuthError?: boolean } | null)
+        ?.isGoogleDriveAuthError
+    )
+  );
+}
+
+function isGoogleDriveValidationFailure(
+  error: unknown
+): error is GoogleDriveValidationError {
+  return (
+    error instanceof GoogleDriveValidationError ||
+    Boolean(
+      (error as { isGoogleDriveValidationError?: boolean } | null)
+        ?.isGoogleDriveValidationError
+    )
+  );
+}
+
+const INTERNAL_PLACEHOLDER_EMAIL_DOMAINS = [
+  '@unverified.hippocampus.internal',
+  '@users.hippocampus.internal',
+] as const;
+
+function isInternalPlaceholderEmail(email: string): boolean {
+  const lower = email.trim().toLowerCase();
+  return INTERNAL_PLACEHOLDER_EMAIL_DOMAINS.some((suffix) =>
+    lower.endsWith(suffix)
+  );
+}
+
+/**
+ * Mission 001.8.5 (F-01): Fail-closed Firebase + database actor email binding
+ * required prior to Google Workspace identity verification.
+ */
+function resolveVerifiedGoogleBindingEmail(
+  req: AuthRequest
+):
+  | { ok: true; email: string }
+  | { ok: false; reason: string; error: string } {
+  const firebaseIdentity = req.user;
+  const actor = req.authUser;
+
+  if (!firebaseIdentity || !actor) {
+    return {
+      ok: false,
+      reason: 'actor_identity_missing',
+      error:
+        'Authenticated Firebase and application account identities are required for Google Workspace operations.',
+    };
+  }
+
+  const rawFirebaseEmail =
+    typeof firebaseIdentity.email === 'string'
+      ? firebaseIdentity.email.trim().toLowerCase()
+      : '';
+  if (!rawFirebaseEmail || !rawFirebaseEmail.includes('@')) {
+    return {
+      ok: false,
+      reason: 'firebase_email_missing',
+      error:
+        'Firebase identity token does not include a valid email address required for Google Workspace verification.',
+    };
+  }
+
+  if (firebaseIdentity.email_verified !== true) {
+    return {
+      ok: false,
+      reason: 'firebase_email_unverified',
+      error:
+        'Your Firebase account email must be verified before using Google Workspace connectors.',
+    };
+  }
+
+  const rawDbEmail =
+    typeof actor.email === 'string' ? actor.email.trim().toLowerCase() : '';
+  if (
+    !rawDbEmail ||
+    !rawDbEmail.includes('@') ||
+    isInternalPlaceholderEmail(rawDbEmail)
+  ) {
+    return {
+      ok: false,
+      reason: 'actor_email_unverified_or_missing',
+      error:
+        'Your Hippocampus account does not have a verified synchronized email address. Complete account synchronization via POST /api/auth/sync.',
+    };
+  }
+
+  if (rawFirebaseEmail !== rawDbEmail) {
+    return {
+      ok: false,
+      reason: 'actor_email_mismatch_resync_required',
+      error:
+        'Your Firebase account email does not match your synchronized Hippocampus account email. Re-synchronize your account via POST /api/auth/sync before importing from Google Drive.',
+    };
+  }
+
+  return { ok: true, email: rawFirebaseEmail };
+}
+
+function asyncRoute<TReq extends Request = Request>(
+  handler: (req: TReq, res: Response, next: NextFunction) => Promise<unknown>
+) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(handler(req as TReq, res, next)).catch(next);
+  };
+}
+
+type SyncFailureCategory =
+  | 'authorization_denied'
+  | 'document_conflict'
+  | 'validation_error'
+  | 'upstream_network_error'
+  | 'persistence_unavailable'
+  | 'embedding_or_processing_error';
+
+interface PartialSyncContext {
+  syncAtomicity: 'per_file';
+  partialCommit: boolean;
+  totalFetchedFiles: number;
+  totalAttemptedFiles: number;
+  committedFiles: number;
+  committedDocumentIds?: number[];
+  committedPaths?: string[];
+  failedFilePath?: string;
+  failureCategory: SyncFailureCategory;
+}
+
+function classifySyncFailureCategory(error: unknown): SyncFailureCategory {
+  if (isAuthorizationFailure(error)) return 'authorization_denied';
+  if (isDocumentConflictFailure(error)) return 'document_conflict';
+  if (
+    isGithubPathValidationFailure(error) ||
+    isGoogleDriveValidationFailure(error)
+  ) {
+    return 'validation_error';
+  }
+  if (isUpstreamConnectorFailure(error)) return 'upstream_network_error';
+  if (isPersistenceFailure(error)) return 'persistence_unavailable';
+  return 'embedding_or_processing_error';
+}
+
 function sendSafeServerError(
   req: TelemetryRequest,
   res: Response,
   fallbackMessage: string,
-  error: unknown
+  error: unknown,
+  extraPayload?: { partialSync?: PartialSyncContext }
 ) {
+  const partialSync = extraPayload?.partialSync;
+  const partialSyncMeta = partialSync
+    ? {
+        partialCommit: partialSync.partialCommit,
+        committedFiles: partialSync.committedFiles,
+        totalFetchedFiles: partialSync.totalFetchedFiles,
+        totalAttemptedFiles: partialSync.totalAttemptedFiles,
+        failureCategory: partialSync.failureCategory,
+      }
+    : undefined;
+  const partialSyncResponseField = partialSync ? { partialSync } : {};
+
+  if (isAuthorizationFailure(error)) {
+    emitStructuredLog({
+      level: 'warn',
+      component: 'api',
+      event: 'authz.data_plane_denied',
+      requestId: req.requestId,
+      statusCode: 403,
+      metadata: {
+        route: `${req.method} ${req.path}`,
+        ...partialSyncMeta,
+      },
+      message: error.message,
+    });
+    return res.status(403).json({
+      error: error.message,
+      requestId: req.requestId,
+      ...partialSyncResponseField,
+    });
+  }
+
+  if (isDocumentConflictFailure(error)) {
+    emitStructuredLog({
+      level: 'warn',
+      component: 'api',
+      event: 'documents.duplicate_conflict',
+      requestId: req.requestId,
+      statusCode: 409,
+      metadata: {
+        route: `${req.method} ${req.path}`,
+        ...partialSyncMeta,
+      },
+      message: error.message,
+    });
+    return res.status(409).json({
+      error: error.message,
+      requestId: req.requestId,
+      ...partialSyncResponseField,
+    });
+  }
+
+  if (isGithubPathValidationFailure(error)) {
+    emitStructuredLog({
+      level: 'warn',
+      component: 'api',
+      event: 'connector.invalid_path_rejected',
+      requestId: req.requestId,
+      statusCode: 400,
+      metadata: {
+        route: `${req.method} ${req.path}`,
+        ...partialSyncMeta,
+      },
+      message: error.message,
+    });
+    return res.status(400).json({
+      error: error.message,
+      requestId: req.requestId,
+      ...partialSyncResponseField,
+    });
+  }
+
+  if (isGoogleDriveValidationFailure(error)) {
+    const statusCode = error.statusCode || 400;
+    emitStructuredLog({
+      level: 'warn',
+      component: 'api',
+      event: 'connector.gdrive_validation_rejected',
+      requestId: req.requestId,
+      statusCode,
+      metadata: {
+        route: `${req.method} ${req.path}`,
+        reason: error.reason,
+        ...partialSyncMeta,
+      },
+      message: error.message,
+    });
+    return res.status(statusCode).json({
+      error: error.message,
+      reason: error.reason,
+      requestId: req.requestId,
+      ...partialSyncResponseField,
+    });
+  }
+
+  if (isGoogleDriveAuthFailure(error)) {
+    emitStructuredLog({
+      level: 'warn',
+      component: 'api',
+      event: 'connector.gdrive_auth_denied',
+      requestId: req.requestId,
+      statusCode: error.statusCode,
+      metadata: {
+        route: `${req.method} ${req.path}`,
+        reason: error.reason,
+        ...partialSyncMeta,
+      },
+      message: error.message,
+    });
+    return res.status(error.statusCode).json({
+      error: error.message,
+      reason: error.reason,
+      requestId: req.requestId,
+      ...partialSyncResponseField,
+    });
+  }
+
+  if (isUpstreamConnectorFailure(error)) {
+    emitStructuredLog({
+      level: 'error',
+      component: 'api',
+      event: 'connector.upstream_unavailable',
+      requestId: req.requestId,
+      statusCode: 502,
+      metadata: {
+        route: `${req.method} ${req.path}`,
+        ...partialSyncMeta,
+      },
+      message: error.message,
+    });
+    return res.status(502).json({
+      error: error.message,
+      requestId: req.requestId,
+      ...partialSyncResponseField,
+    });
+  }
+
   const persistenceDown = isPersistenceFailure(error);
   const statusCode = persistenceDown ? 503 : 500;
 
@@ -159,6 +505,7 @@ function sendSafeServerError(
     metadata: {
       route: `${req.method} ${req.path}`,
       errorType: error instanceof Error ? error.name : 'UnknownError',
+      ...partialSyncMeta,
     },
     message:
       error instanceof Error
@@ -170,6 +517,7 @@ function sendSafeServerError(
     return res.status(503).json({
       error: 'Persistence service temporarily unavailable.',
       requestId: req.requestId,
+      ...partialSyncResponseField,
     });
   }
 
@@ -178,16 +526,30 @@ function sendSafeServerError(
   return res.status(500).json({
     error: isProd ? 'An internal server error occurred.' : fallbackMessage,
     requestId: req.requestId,
+    ...partialSyncResponseField,
   });
 }
 
 const GITHUB_DELIVERY_ID_REGEX = /^[A-Za-z0-9._:-]{8,128}$/;
+
+const SPA_BASE_CSP_DIRECTIVES = [
+  "default-src 'self'",
+  "script-src 'self' https://apis.google.com https://accounts.google.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data:",
+  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.github.com",
+  "base-uri 'self'",
+  "object-src 'none'",
+  "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+];
 
 export function createApp(options: AppServerOptions = {}): Express {
   validateRuntimeEnv();
   assertSafeProductionConfig();
 
   const app = express();
+  app.disable('x-powered-by');
   // Explicit trusted proxy hop count (AUD-012) — never blanket `true`
   app.set('trust proxy', getTrustedProxyHops());
 
@@ -201,18 +563,48 @@ export function createApp(options: AppServerOptions = {}): Express {
   const fetchRepoDocs =
     options.githubWebhookFetcher ?? fetchGithubRepositoryDocs;
   const oauthExchangeFetch = options.githubOAuthExchangeFetcher ?? fetch;
+  const googleDriveFetch = options.googleDriveFetcher ?? fetch;
+  const googleDriveTimeoutMs = options.googleDriveTimeoutMs;
+  const ragSynthesisOptions =
+    'ragAiClient' in options ? { aiClient: options.ragAiClient } : undefined;
+  const upsertConnectorDoc =
+    options.upsertConnectorDoc ?? upsertConnectorDocument;
 
   // Isolated development-only Slack simulator dedupe cache (never touches production DB)
   const devSimulatedSlackEventIds = new Set<string>();
 
-  // Security headers
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+  // Security headers & CSP (NEW-007)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const isProd = process.env.NODE_ENV === 'production';
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader(
       'Permissions-Policy',
       'camera=(), microphone=(), geolocation=()'
     );
+    if (isProd) {
+      res.setHeader(
+        'Strict-Transport-Security',
+        'max-age=31536000; includeSubDomains'
+      );
+    }
+
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+      );
+    } else if (!req.path.startsWith('/auth/github/callback')) {
+      const directives = isProd
+        ? [...SPA_BASE_CSP_DIRECTIVES, "frame-ancestors 'none'"]
+        : SPA_BASE_CSP_DIRECTIVES;
+      res.setHeader('Content-Security-Policy', directives.join('; '));
+      if (isProd) {
+        res.setHeader('X-Frame-Options', 'DENY');
+      }
+    }
+
     next();
   });
 
@@ -330,18 +722,33 @@ export function createApp(options: AppServerOptions = {}): Express {
           return res.status(401).json({ error: 'Unauthorized' });
         }
         const verifiedUid = req.user.uid;
-        const verifiedEmail =
-          req.user.email || `${verifiedUid}@users.hippocampus.internal`;
+        const rawFirebaseEmail =
+          typeof req.user.email === 'string' ? req.user.email.trim() : '';
+        const emailVerified = req.user.email_verified === true;
+        const hasVerifiedExternalEmail =
+          emailVerified &&
+          rawFirebaseEmail.length > 0 &&
+          rawFirebaseEmail.includes('@') &&
+          !isInternalPlaceholderEmail(rawFirebaseEmail);
         const verifiedName = req.user.name || null;
-        const emailVerified = req.user.email_verified;
 
         const existing = await getUserByUid(verifiedUid);
+        // Mission 001.8.5 (F-01): Only persist verified external Firebase emails.
+        // Never allow an unverified or missing Firebase email to populate or overwrite
+        // users.email; preserve existing email on re-sync or assign an internal placeholder
+        // for newly onboarded unverified accounts (retaining least-privilege Engineer role).
+        const emailToPersist = hasVerifiedExternalEmail
+          ? rawFirebaseEmail.toLowerCase()
+          : existing
+            ? existing.email
+            : `${verifiedUid}@unverified.hippocampus.internal`;
+
         // AUD-007: Bootstrap admin evaluation applies ONLY on initial user provisioning (!existing).
         // Existing users (including demoted admins) NEVER re-elevate on /api/auth/sync.
         const isBootstrap = !existing
           ? isBootstrapAdminIdentity({
               uid: verifiedUid,
-              email: req.user.email,
+              email: hasVerifiedExternalEmail ? emailToPersist : undefined,
               emailVerified,
             })
           : false;
@@ -354,7 +761,7 @@ export function createApp(options: AppServerOptions = {}): Express {
 
         const { user, created } = await getOrCreateUser(
           verifiedUid,
-          verifiedEmail,
+          emailToPersist,
           verifiedName,
           assignedRole
         );
@@ -362,7 +769,7 @@ export function createApp(options: AppServerOptions = {}): Express {
         if (created) {
           await recordSecurityAuditEvent({
             actorUid: verifiedUid,
-            actorEmail: verifiedEmail,
+            actorEmail: emailToPersist,
             actorRole: user.role,
             action: 'user.provisioned',
             targetResource: `user:${verifiedUid}`,
@@ -371,7 +778,41 @@ export function createApp(options: AppServerOptions = {}): Express {
             metadata: {
               assignedRole: user.role,
               bootstrapAdmin: isBootstrap,
+              emailVerified,
+              usedUnverifiedPlaceholder: !hasVerifiedExternalEmail,
               created,
+            },
+          });
+        } else if (
+          hasVerifiedExternalEmail &&
+          existing &&
+          existing.email.trim().toLowerCase() !== emailToPersist
+        ) {
+          await recordSecurityAuditEvent({
+            actorUid: verifiedUid,
+            actorEmail: emailToPersist,
+            actorRole: user.role,
+            action: 'user.email_synced',
+            targetResource: `user:${verifiedUid}`,
+            outcome: 'success',
+            requestId: req.requestId,
+            metadata: {
+              previousEmailUpdated: true,
+              emailVerified: true,
+            },
+          });
+        } else if (!hasVerifiedExternalEmail && rawFirebaseEmail.length > 0) {
+          await recordSecurityAuditEvent({
+            actorUid: verifiedUid,
+            actorEmail: existing?.email ?? null,
+            actorRole: user.role,
+            action: 'auth.sync_unverified_email_ignored',
+            targetResource: `user:${verifiedUid}`,
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: {
+              reason: 'firebase_email_unverified',
+              existingEmailPreserved: Boolean(existing),
             },
           });
         }
@@ -686,12 +1127,20 @@ export function createApp(options: AppServerOptions = {}): Express {
           getConnectorSyncLogs(),
           getUserConnectorConnection(actor.uid, 'github'),
         ]);
+        const connectedAndUsable = Boolean(
+          userGithubConn &&
+            !userGithubConn.reconnectRequired &&
+            userGithubConn.accessToken
+        );
         res.json({
           githubOAuthConfigured: Boolean(
             process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET
           ),
-          githubSessionConnected: Boolean(userGithubConn),
-          githubConnectedUser: userGithubConn?.externalUsername ?? null,
+          githubSessionConnected: connectedAndUsable,
+          githubReconnectRequired: Boolean(userGithubConn?.reconnectRequired),
+          githubConnectedUser: connectedAndUsable
+            ? userGithubConn?.externalUsername ?? null
+            : null,
           googleWorkspaceScopes: GOOGLE_WORKSPACE_SCOPES,
           devSimulatorEnabled: process.env.NODE_ENV === 'development',
           syncLogs,
@@ -859,6 +1308,13 @@ export function createApp(options: AppServerOptions = {}): Express {
         const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
         const isProd = process.env.NODE_ENV === 'production';
 
+        res.setHeader('X-Frame-Options', 'DENY');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader(
+          'Content-Security-Policy',
+          "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        );
+
         if (!code || !state) {
           return res
             .status(400)
@@ -887,42 +1343,41 @@ export function createApp(options: AppServerOptions = {}): Express {
             );
         }
 
-        // Atomic single-use state consumption in PostgreSQL (safe across concurrent requests/replicas)
-        const stateRecord = await consumeOAuthStateAtomic(sha256Hex(state));
+        // Mission 001.8 (NEW-009): Atomically bind expectedBindingHash inside SQL WHERE
+        // so an attacker with a mismatched cookie CANNOT consume or DoS the victim's valid state.
+        const consumed = await consumeOAuthStateAtomic(
+          sha256Hex(state),
+          verifiedCookie.bindingHash
+        );
+        if (consumed.bindingMismatch) {
+          await recordSecurityAuditEvent({
+            actorUid: 'oauth:github',
+            actorRole: 'System',
+            action: 'connector.github_oauth_binding_mismatch',
+            targetResource: 'GET /auth/github/callback',
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: { reason: 'csrf_binding_hash_mismatch_state_preserved' },
+          });
+          return res
+            .status(403)
+            .send('GitHub OAuth session binding mismatch. Request rejected.');
+        }
+
+        const stateRecord = consumed.state;
         if (!stateRecord) {
           return res
             .status(400)
             .send('Invalid, expired, or already-used GitHub OAuth state.');
         }
 
-        // Clear one-time binding cookie regardless of downstream outcome
+        // Clear one-time binding cookie only after verified atomic state consumption
         res.setHeader(
           'Set-Cookie',
           buildClearOAuthBindingCookieHeader({
             isSecureContext: stateRecord.targetOrigin.startsWith('https://'),
           })
         );
-
-        // Verify browser-binding nonce matches the initiating authenticated session
-        if (
-          !timingSafeHashEquals(
-            verifiedCookie.bindingHash,
-            stateRecord.bindingHash
-          )
-        ) {
-          await recordSecurityAuditEvent({
-            actorUid: stateRecord.actorUid,
-            actorRole: stateRecord.actorRole,
-            action: 'connector.github_oauth_binding_mismatch',
-            targetResource: 'GET /auth/github/callback',
-            outcome: 'denied',
-            requestId: req.requestId,
-            metadata: { reason: 'csrf_binding_hash_mismatch' },
-          });
-          return res
-            .status(403)
-            .send('GitHub OAuth session binding mismatch. Request rejected.');
-        }
 
         if (
           isProd &&
@@ -958,6 +1413,8 @@ export function createApp(options: AppServerOptions = {}): Express {
                   'Content-Type': 'application/json',
                   Accept: 'application/json',
                 },
+                redirect: 'error',
+                signal: AbortSignal.timeout(10_000),
                 body: JSON.stringify({
                   client_id: clientId,
                   client_secret: clientSecret,
@@ -1041,6 +1498,8 @@ export function createApp(options: AppServerOptions = {}): Express {
                 Accept: 'application/vnd.github+json',
                 'User-Agent': 'Hippocampus-Enterprise-Agent',
               },
+              redirect: 'error',
+              signal: AbortSignal.timeout(10_000),
             });
           } catch (err) {
             await recordSecurityAuditEvent({
@@ -1126,13 +1585,19 @@ export function createApp(options: AppServerOptions = {}): Express {
         const safeOriginScript = serializeJsonForScript(
           stateRecord.targetOrigin
         );
+        const cspNonce = crypto.randomBytes(16).toString('base64');
 
         res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Frame-Options', 'DENY');
+        res.setHeader(
+          'Content-Security-Policy',
+          `default-src 'none'; script-src 'nonce-${cspNonce}'; style-src 'nonce-${cspNonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+        );
         return res.send(`<!DOCTYPE html>
 <html>
   <head>
     <title>GitHub OAuth Connected — Hippocampus</title>
-    <style>
+    <style nonce="${cspNonce}">
       body { font-family: system-ui, sans-serif; background: #090D16; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
       .card { border: 1px solid #1e293b; background: #0f172a; border-radius: 12px; padding: 24px 32px; text-align: center; max-width: 380px; }
       .badge { color: #34d399; font-weight: 600; font-size: 14px; margin-bottom: 8px; }
@@ -1144,7 +1609,7 @@ export function createApp(options: AppServerOptions = {}): Express {
       <div class="badge">GitHub Connected (${safeUserHtml})</div>
       <p>Authentication successful. This popup window will close automatically.</p>
     </div>
-    <script>
+    <script nonce="${cspNonce}">
       if (window.opener) {
         window.opener.postMessage({ type: 'GITHUB_OAUTH_SUCCESS', username: ${safeUserScript} }, ${safeOriginScript});
         setTimeout(() => window.close(), 350);
@@ -1168,6 +1633,7 @@ export function createApp(options: AppServerOptions = {}): Express {
     requireAuthentication,
     requirePermission('connectors:manage'),
     async (req: AuthRequest, res: Response) => {
+      let partialSyncPayload: PartialSyncContext | undefined;
       try {
         const actor = req.authUser!;
         const parsed = GithubSyncRequestSchema.safeParse(req.body);
@@ -1182,8 +1648,25 @@ export function createApp(options: AppServerOptions = {}): Express {
           repoFullName: cleanRepo,
           branch: cleanBranch,
           accessLevel: targetTier,
-          githubToken,
         } = parsed.data;
+
+        // Mission 001.8 (NEW-004): Enforce shared GITHUB_ALLOWED_REPOS policy on manual sync
+        const repoAuth = authorizeGithubRepoSync(cleanRepo);
+        if (!repoAuth.allowed) {
+          await recordSecurityAuditEvent({
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'connector.github_repo_denied',
+            targetResource: `connector:github:${cleanRepo}`,
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: { reason: repoAuth.reason, repoFullName: cleanRepo },
+          });
+          return res.status(repoAuth.statusCode || 403).json({
+            error: repoAuth.error,
+          });
+        }
 
         if (
           targetTier === 'Admin' &&
@@ -1205,13 +1688,19 @@ export function createApp(options: AppServerOptions = {}): Express {
           });
         }
 
-        // AUD-004: Strictly fetch ONLY the authenticated actor's own GitHub OAuth connection
+        // Decision 4 (AUD-004 + Target C): Never accept client-supplied githubToken.
+        // Strictly use the authenticated actor's own GitHub OAuth connection, or
+        // explicitly authorized server PAT for Admin actors only.
         const userConn = await getUserConnectorConnection(actor.uid, 'github');
-        const tokenToUse =
-          githubToken?.trim() ||
-          userConn?.accessToken ||
-          process.env.GITHUB_PERSONAL_ACCESS_TOKEN ||
-          undefined;
+        const userOAuthToken =
+          userConn && !userConn.reconnectRequired
+            ? userConn.accessToken || undefined
+            : undefined;
+        const serverServiceToken =
+          actor.role === 'Admin'
+            ? process.env.GITHUB_PERSONAL_ACCESS_TOKEN || undefined
+            : undefined;
+        const tokenToUse = userOAuthToken || serverServiceToken;
 
         const {
           files: fetchedFiles,
@@ -1220,6 +1709,8 @@ export function createApp(options: AppServerOptions = {}): Express {
         } = await fetchRepoDocs(cleanRepo, cleanBranch, tokenToUse);
 
         let totalChunksUpserted = 0;
+        let attemptedFiles = 0;
+        const committedPaths: string[] = [];
         const upsertedDocs: Array<{
           documentId: number;
           title: string;
@@ -1228,23 +1719,163 @@ export function createApp(options: AppServerOptions = {}): Express {
         }> = [];
 
         for (const file of fetchedFiles) {
-          const result = await upsertConnectorDocument({
-            title: file.title,
-            sourceType: 'github',
-            sourceUrl: file.sourceUrl,
-            accessLevel: targetTier,
-            content: file.content,
-            userId: actor.uid,
-            metadata: {
-              repoFullName: cleanRepo,
-              branch: cleanBranch,
-              path: file.path,
-              sha: file.sha || repoCommitSha,
-              liveApiUsed,
-            },
-          });
-          totalChunksUpserted += result.chunksUpserted;
-          upsertedDocs.push(result);
+          attemptedFiles += 1;
+          try {
+            const result = await upsertConnectorDoc({
+              title: file.title,
+              sourceType: 'github',
+              sourceUrl: file.sourceUrl,
+              accessLevel: targetTier,
+              content: file.content,
+              userId: actor.uid,
+              actor: { uid: actor.uid, role: actor.role },
+              metadata: {
+                repoFullName: cleanRepo,
+                branch: cleanBranch,
+                path: file.path,
+                sha: file.sha || repoCommitSha,
+                liveApiUsed,
+              },
+            });
+            if (result.adminOverride || result.reclassified) {
+              await recordSecurityAuditEvent({
+                actorUid: actor.uid,
+                actorEmail: actor.email,
+                actorRole: actor.role,
+                action: result.adminOverride
+                  ? 'authz.document_admin_override'
+                  : 'authz.document_reclassified',
+                targetResource: `document:${result.documentId}`,
+                outcome: 'success',
+                requestId: req.requestId,
+                metadata: {
+                  sourceType: 'github',
+                  repoFullName: cleanRepo,
+                  sourceUrl: file.sourceUrl,
+                  previousOwnerUid: result.previousOwnerUid,
+                  previousAccessLevel: result.previousAccessLevel,
+                  newAccessLevel: result.accessLevel,
+                  adminOverride: result.adminOverride,
+                  reclassified: result.reclassified,
+                },
+              });
+            }
+            totalChunksUpserted += result.chunksUpserted;
+            upsertedDocs.push(result);
+            committedPaths.push(file.path);
+          } catch (upsertErr) {
+            const failureCategory = classifySyncFailureCategory(upsertErr);
+            const committedDocumentIds = upsertedDocs.map((d) => d.documentId);
+            const partialCommit = upsertedDocs.length > 0;
+            partialSyncPayload = {
+              syncAtomicity: 'per_file',
+              partialCommit,
+              totalFetchedFiles: fetchedFiles.length,
+              totalAttemptedFiles: attemptedFiles,
+              committedFiles: upsertedDocs.length,
+              committedDocumentIds,
+              committedPaths: [...committedPaths],
+              failedFilePath: file.path,
+              failureCategory,
+            };
+
+            // Mission 001.8.7 (F-09): Record consistent partial-failure audit & sync logs
+            // across ALL failure classes (authz, conflict, persistence, upstream, processing).
+            // Wrapped in best-effort guard so a DB outage never masks a 503 response.
+            try {
+              await recordSecurityAuditEvent({
+                actorUid: actor.uid,
+                actorEmail: actor.email,
+                actorRole: actor.role,
+                action: isAuthorizationFailure(upsertErr)
+                  ? 'authz.document_overwrite_denied'
+                  : 'connector.github_sync_partial_failure',
+                targetResource: `connector:github:${cleanRepo}`,
+                outcome: isAuthorizationFailure(upsertErr)
+                  ? 'denied'
+                  : 'failure',
+                requestId: req.requestId,
+                metadata: {
+                  reason: isAuthorizationFailure(upsertErr)
+                    ? 'owner_mismatch_or_tier_forbidden'
+                    : failureCategory,
+                  failureCategory,
+                  sourceUrl: file.sourceUrl,
+                  failedFilePath: file.path,
+                  requestedTier: targetTier,
+                  syncAtomicity: 'per_file',
+                  partialCommit,
+                  previouslyCommittedFiles: upsertedDocs.length,
+                  previouslyCommittedDocumentIds: committedDocumentIds,
+                  committedFiles: upsertedDocs.length,
+                  committedDocumentIds,
+                  committedPaths: [...committedPaths],
+                  totalAttemptedFiles: attemptedFiles,
+                  totalFetchedFiles: fetchedFiles.length,
+                },
+              });
+            } catch (auditErr) {
+              emitStructuredLog({
+                level: 'warn',
+                component: 'api',
+                event: 'connector.github_sync_audit_record_failed',
+                requestId: req.requestId,
+                metadata: {
+                  repoFullName: cleanRepo,
+                  failureCategory,
+                  committedFiles: upsertedDocs.length,
+                  totalFetchedFiles: fetchedFiles.length,
+                  auditErrorType:
+                    auditErr instanceof Error ? auditErr.name : 'UnknownError',
+                },
+                message:
+                  'Failed to persist GitHub sync partial-failure security audit entry.',
+              });
+            }
+
+            if (!isPersistenceFailure(upsertErr)) {
+              try {
+                await recordConnectorSyncLog({
+                  provider: 'github',
+                  target: cleanRepo,
+                  branchOrFolder: `refs/heads/${cleanBranch}`,
+                  triggerType: 'manual_sync',
+                  status: partialCommit ? 'PartialFailure' : 'Failed',
+                  filesProcessed: upsertedDocs.length,
+                  chunksUpserted: totalChunksUpserted,
+                  commitSha: (
+                    fetchedFiles[0]?.sha ||
+                    repoCommitSha ||
+                    'HEAD'
+                  ).slice(0, 7),
+                  details: partialCommit
+                    ? `Partial failure (${failureCategory}) on ${cleanRepo}@${cleanBranch}: committed ${upsertedDocs.length}/${fetchedFiles.length} file(s) (${totalChunksUpserted} chunks) before failing on ${file.path}.`
+                    : `Failed (${failureCategory}) on ${cleanRepo}@${cleanBranch} at ${file.path} (0/${fetchedFiles.length} file(s) committed).`,
+                });
+              } catch (syncLogErr) {
+                emitStructuredLog({
+                  level: 'warn',
+                  component: 'api',
+                  event: 'connector.github_sync_log_record_failed',
+                  requestId: req.requestId,
+                  metadata: {
+                    repoFullName: cleanRepo,
+                    failureCategory,
+                    committedFiles: upsertedDocs.length,
+                    totalFetchedFiles: fetchedFiles.length,
+                    syncLogErrorType:
+                      syncLogErr instanceof Error
+                        ? syncLogErr.name
+                        : 'UnknownError',
+                  },
+                  message:
+                    'Failed to persist GitHub sync partial-failure connector_sync_logs entry.',
+                });
+              }
+            }
+
+            throw upsertErr;
+          }
         }
 
         const syncLog = await recordConnectorSyncLog({
@@ -1292,7 +1923,8 @@ export function createApp(options: AppServerOptions = {}): Express {
           req,
           res,
           'Failed to sync GitHub repository',
-          error
+          error,
+          partialSyncPayload ? { partialSync: partialSyncPayload } : undefined
         );
       }
     }
@@ -1306,6 +1938,7 @@ export function createApp(options: AppServerOptions = {}): Express {
     '/api/webhooks/github',
     createRateLimitMiddleware('github'),
     async (req: RawBodyRequest, res: Response) => {
+      let partialSyncPayload: PartialSyncContext | undefined;
       try {
         const signature = req.headers['x-hub-signature-256'] as
           | string
@@ -1418,12 +2051,9 @@ export function createApp(options: AppServerOptions = {}): Express {
           });
         }
 
-        // Repository allowlist check when GITHUB_ALLOWED_REPOS is configured
-        const allowedRepos = getAllowedGithubRepos();
-        if (
-          allowedRepos.length > 0 &&
-          !allowedRepos.includes(repoFullName.toLowerCase())
-        ) {
+        // Mission 001.8 (NEW-004): Enforce shared GITHUB_ALLOWED_REPOS (fails closed in production)
+        const repoAuth = authorizeGithubRepoSync(repoFullName);
+        if (!repoAuth.allowed) {
           await recordSecurityAuditEvent({
             actorUid: 'webhook:github',
             actorRole: 'System',
@@ -1431,10 +2061,14 @@ export function createApp(options: AppServerOptions = {}): Express {
             targetResource: `github:${repoFullName}`,
             outcome: 'denied',
             requestId: req.requestId,
-            metadata: { repoFullName, deliveryId },
+            metadata: {
+              repoFullName,
+              deliveryId,
+              reason: repoAuth.reason,
+            },
           });
-          return res.status(403).json({
-            error: `Repository "${repoFullName}" is not in GITHUB_ALLOWED_REPOS.`,
+          return res.status(repoAuth.statusCode || 403).json({
+            error: repoAuth.error,
           });
         }
 
@@ -1503,23 +2137,138 @@ export function createApp(options: AppServerOptions = {}): Express {
           action: 'updated' | 'inserted';
         }> = [];
 
+        let attemptedFiles = 0;
+        const committedPaths: string[] = [];
+
         for (const doc of fetched.files) {
-          const upserted = await upsertConnectorDocument({
-            title: doc.title,
-            sourceType: 'github',
-            sourceUrl: doc.sourceUrl,
-            accessLevel: 'Engineer',
-            content: doc.content,
-            metadata: {
-              repoFullName,
-              ref,
-              commitSha,
-              path: doc.path,
-              deliveryId: deliveryId || undefined,
-            },
-          });
-          totalChunksUpserted += upserted.chunksUpserted;
-          upsertedDocs.push(upserted);
+          attemptedFiles += 1;
+          try {
+            const upserted = await upsertConnectorDoc({
+              title: doc.title,
+              sourceType: 'github',
+              sourceUrl: doc.sourceUrl,
+              accessLevel: 'Engineer',
+              content: doc.content,
+              actor: {
+                uid: 'webhook:github',
+                role: 'Engineer',
+                isSystemWebhook: true,
+              },
+              metadata: {
+                repoFullName,
+                ref,
+                commitSha,
+                path: doc.path,
+                deliveryId: deliveryId || undefined,
+              },
+            });
+            totalChunksUpserted += upserted.chunksUpserted;
+            upsertedDocs.push(upserted);
+            committedPaths.push(doc.path);
+          } catch (upsertErr) {
+            const failureCategory = classifySyncFailureCategory(upsertErr);
+            const committedDocumentIds = upsertedDocs.map((d) => d.documentId);
+            const partialCommit = upsertedDocs.length > 0;
+            // Webhook responses report non-sensitive partial-commit state without internal DB IDs;
+            // full document IDs and failed path are persisted in security_audit_logs and connector_sync_logs.
+            partialSyncPayload = {
+              syncAtomicity: 'per_file',
+              partialCommit,
+              totalFetchedFiles: fetched.files.length,
+              totalAttemptedFiles: attemptedFiles,
+              committedFiles: upsertedDocs.length,
+              failureCategory,
+            };
+
+            try {
+              await recordSecurityAuditEvent({
+                actorUid: 'webhook:github',
+                actorRole: 'System',
+                action: isAuthorizationFailure(upsertErr)
+                  ? 'authz.document_overwrite_denied'
+                  : 'webhook.github_partial_failure',
+                targetResource: `github:${repoFullName}`,
+                outcome: isAuthorizationFailure(upsertErr)
+                  ? 'denied'
+                  : 'failure',
+                requestId: req.requestId,
+                metadata: {
+                  reason: isAuthorizationFailure(upsertErr)
+                    ? 'webhook_owner_or_tier_forbidden'
+                    : failureCategory,
+                  failureCategory,
+                  sourceUrl: doc.sourceUrl,
+                  failedFilePath: doc.path,
+                  deliveryId: deliveryId || undefined,
+                  syncAtomicity: 'per_file',
+                  partialCommit,
+                  previouslyCommittedFiles: upsertedDocs.length,
+                  previouslyCommittedDocumentIds: committedDocumentIds,
+                  committedFiles: upsertedDocs.length,
+                  committedDocumentIds,
+                  committedPaths: [...committedPaths],
+                  totalAttemptedFiles: attemptedFiles,
+                  totalFetchedFiles: fetched.files.length,
+                },
+              });
+            } catch (auditErr) {
+              emitStructuredLog({
+                level: 'warn',
+                component: 'api',
+                event: 'webhook.github_audit_record_failed',
+                requestId: req.requestId,
+                metadata: {
+                  repoFullName,
+                  failureCategory,
+                  committedFiles: upsertedDocs.length,
+                  totalFetchedFiles: fetched.files.length,
+                  auditErrorType:
+                    auditErr instanceof Error ? auditErr.name : 'UnknownError',
+                },
+                message:
+                  'Failed to persist GitHub webhook partial-failure security audit entry.',
+              });
+            }
+
+            if (!isPersistenceFailure(upsertErr)) {
+              try {
+                await recordConnectorSyncLog({
+                  provider: 'github',
+                  target: repoFullName,
+                  branchOrFolder: ref,
+                  triggerType: 'webhook_push',
+                  status: partialCommit ? 'PartialFailure' : 'Failed',
+                  filesProcessed: upsertedDocs.length,
+                  chunksUpserted: totalChunksUpserted,
+                  commitSha,
+                  details: partialCommit
+                    ? `Partial failure (${failureCategory}) on webhook push (${commitSha}) for ${repoFullName}@${ref}: committed ${upsertedDocs.length}/${fetched.files.length} file(s) (${totalChunksUpserted} chunks) before failing on ${doc.path}.`
+                    : `Failed (${failureCategory}) on webhook push (${commitSha}) for ${repoFullName}@${ref} at ${doc.path} (0/${fetched.files.length} file(s) committed).`,
+                });
+              } catch (syncLogErr) {
+                emitStructuredLog({
+                  level: 'warn',
+                  component: 'api',
+                  event: 'webhook.github_sync_log_record_failed',
+                  requestId: req.requestId,
+                  metadata: {
+                    repoFullName,
+                    failureCategory,
+                    committedFiles: upsertedDocs.length,
+                    totalFetchedFiles: fetched.files.length,
+                    syncLogErrorType:
+                      syncLogErr instanceof Error
+                        ? syncLogErr.name
+                        : 'UnknownError',
+                  },
+                  message:
+                    'Failed to persist GitHub webhook partial-failure connector_sync_logs entry.',
+                });
+              }
+            }
+
+            throw upsertErr;
+          }
         }
 
         const syncLog = await recordConnectorSyncLog({
@@ -1567,7 +2316,8 @@ export function createApp(options: AppServerOptions = {}): Express {
           req,
           res,
           'Failed to process GitHub push webhook',
-          error
+          error,
+          partialSyncPayload ? { partialSync: partialSyncPayload } : undefined
         );
       }
     }
@@ -1604,6 +2354,12 @@ export function createApp(options: AppServerOptions = {}): Express {
         const payload = parsed.data;
         const ref = payload.ref;
         const repoFullName = payload.repository.full_name;
+        const repoAuth = authorizeGithubRepoSync(repoFullName);
+        if (!repoAuth.allowed) {
+          return res.status(repoAuth.statusCode || 403).json({
+            error: repoAuth.error,
+          });
+        }
         const commitSha = (
           payload.after ||
           payload.commits?.[0]?.id ||
@@ -1653,21 +2409,87 @@ export function createApp(options: AppServerOptions = {}): Express {
 
   app.get(
     '/api/connectors/gdrive/files',
+    createRateLimitMiddleware('gdrive_files_ip', { keyMode: 'ip' }),
     requireAuthentication,
+    createRateLimitMiddleware('gdrive_files', { keyMode: 'actor_uid' }),
     requirePermission('connectors:manage'),
     async (req: AuthRequest, res: Response) => {
       try {
-        const googleAccessToken = req.headers['x-google-access-token'] as
-          | string
-          | undefined;
+        const actor = req.authUser!;
+        const rawGoogleAccessToken = req.headers['x-google-access-token'];
+        const googleAccessToken =
+          typeof rawGoogleAccessToken === 'string'
+            ? rawGoogleAccessToken.trim()
+            : '';
         if (!googleAccessToken) {
+          await recordSecurityAuditEvent({
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'connector.gdrive_list_denied',
+            targetResource: 'connector:gdrive:files',
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: { reason: 'google_access_token_missing' },
+          });
           return res.status(401).json({
             error:
               'Google Workspace OAuth access token required. Click "Sign in with Google" to authorize Google Drive & Docs read access.',
           });
         }
 
-        const files = await listGoogleDriveDocuments(googleAccessToken);
+        const verifiedBinding = resolveVerifiedGoogleBindingEmail(req);
+        if (!verifiedBinding.ok) {
+          await recordSecurityAuditEvent({
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'connector.gdrive_list_denied',
+            targetResource: 'connector:gdrive:files',
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: { reason: verifiedBinding.reason },
+          });
+          return res.status(403).json({
+            error: verifiedBinding.error,
+            reason: verifiedBinding.reason,
+          });
+        }
+
+        let files: Awaited<ReturnType<typeof listGoogleDriveDocuments>>;
+        try {
+          files = await listGoogleDriveDocuments({
+            accessToken: googleAccessToken,
+            expectedActorEmail: verifiedBinding.email,
+            requireOwnership: normalizeRbacRole(actor.role) !== 'Admin',
+            fetchImpl: googleDriveFetch,
+            timeoutMs: googleDriveTimeoutMs,
+          });
+        } catch (listErr) {
+          if (
+            isGoogleDriveAuthFailure(listErr) ||
+            isGoogleDriveValidationFailure(listErr) ||
+            isUpstreamConnectorFailure(listErr)
+          ) {
+            await recordSecurityAuditEvent({
+              actorUid: actor.uid,
+              actorEmail: actor.email,
+              actorRole: actor.role,
+              action: 'connector.gdrive_list_denied',
+              targetResource: 'connector:gdrive:files',
+              outcome: 'denied',
+              requestId: req.requestId,
+              metadata: {
+                reason: isGoogleDriveAuthFailure(listErr)
+                  ? listErr.reason
+                  : isGoogleDriveValidationFailure(listErr)
+                    ? listErr.reason
+                    : 'google_upstream_failure',
+              },
+            });
+          }
+          throw listErr;
+        }
         res.json({ files });
       } catch (error: unknown) {
         return sendSafeServerError(
@@ -1682,25 +2504,71 @@ export function createApp(options: AppServerOptions = {}): Express {
 
   app.post(
     '/api/connectors/gdrive/import',
+    createRateLimitMiddleware('gdrive_import_ip', { keyMode: 'ip' }),
     requireAuthentication,
+    createRateLimitMiddleware('gdrive_import', { keyMode: 'actor_uid' }),
     requirePermission('connectors:manage'),
     async (req: AuthRequest, res: Response) => {
       try {
         const actor = req.authUser!;
+        const rawBody =
+          req.body && typeof req.body === 'object'
+            ? (req.body as Record<string, unknown>)
+            : null;
+
+        if (rawBody && ('googleDocJson' in rawBody || 'sourceUrl' in rawBody)) {
+          await recordSecurityAuditEvent({
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'connector.gdrive_import_denied',
+            targetResource: 'connector:gdrive:client_payload',
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: {
+              reason:
+                'googleDocJson' in rawBody
+                  ? 'client_supplied_google_doc_json_rejected'
+                  : 'client_supplied_source_url_rejected',
+            },
+          });
+          return res.status(400).json({
+            error:
+              'Client-supplied Google Drive document payloads or source URLs are prohibited. Authenticate with Google Workspace and provide a valid fileId so the server can verify and fetch the document directly from Google.',
+          });
+        }
+
         const parsed = GdriveImportRequestSchema.safeParse(req.body);
         if (!parsed.success) {
+          await recordSecurityAuditEvent({
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'connector.gdrive_import_denied',
+            targetResource: 'connector:gdrive:invalid_schema',
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: {
+              reason: 'invalid_request_schema',
+              issuePath: parsed.error.issues[0]?.path?.join('.') || 'body',
+              issueCode: parsed.error.issues[0]?.code || 'invalid',
+            },
+          });
           return res.status(400).json({
             error:
               parsed.error.issues[0]?.message ||
               'Invalid Google Drive import payload.',
+            reason: 'invalid_request_schema',
           });
         }
 
-        const googleAccessToken = req.headers['x-google-access-token'] as
-          | string
-          | undefined;
+        const rawGoogleAccessToken = req.headers['x-google-access-token'];
+        const googleAccessToken =
+          typeof rawGoogleAccessToken === 'string'
+            ? rawGoogleAccessToken.trim()
+            : '';
 
-        const { fileId, mimeType, accessLevel, googleDocJson } = parsed.data;
+        const { fileId, accessLevel } = parsed.data;
         const targetTier = normalizeRbacRole(accessLevel);
 
         if (
@@ -1712,7 +2580,7 @@ export function createApp(options: AppServerOptions = {}): Express {
             actorEmail: actor.email,
             actorRole: actor.role,
             action: 'authz.denied',
-            targetResource: `connector:gdrive:${fileId || 'structural_doc'}`,
+            targetResource: `connector:gdrive:${fileId}`,
             outcome: 'denied',
             requestId: req.requestId,
             metadata: { reason: 'admin_tier_ingest_forbidden' },
@@ -1723,53 +2591,140 @@ export function createApp(options: AppServerOptions = {}): Express {
           });
         }
 
-        let docTitle = '';
-        let markdownContent = '';
-        let webViewLink = '';
-
-        if (googleDocJson && googleDocJson.body?.content) {
-          docTitle =
-            googleDocJson.title || 'Google Workspace Engineering Specification';
-          markdownContent = convertGoogleDocToMarkdown(
-            googleDocJson as GoogleDocStructuralResponse
-          );
-          webViewLink =
-            googleDocJson.sourceUrl ||
-            `https://docs.google.com/document/d/${googleDocJson.documentId || 'gdoc-spec'}/edit`;
-        } else if (fileId) {
-          if (!googleAccessToken) {
-            return res.status(401).json({
-              error:
-                'Google Workspace access token missing. Please authenticate with Google Drive & Docs first.',
-            });
-          }
-          const pulled = await pullGoogleDriveDocumentAsMarkdown(
-            fileId,
-            googleAccessToken,
-            mimeType
-          );
-          docTitle = pulled.title;
-          markdownContent = pulled.markdown;
-          webViewLink = pulled.sourceUrl;
-        } else {
-          return res.status(400).json({
+        if (!googleAccessToken) {
+          await recordSecurityAuditEvent({
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'connector.gdrive_import_denied',
+            targetResource: `connector:gdrive:${fileId}`,
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: { reason: 'google_access_token_missing' },
+          });
+          return res.status(401).json({
             error:
-              'Provide either a Google Drive fileId or a Google Docs structural payload to import.',
+              'Google Workspace access token missing. Authenticate with Google Drive & Docs before importing.',
           });
         }
 
-        const upserted = await upsertConnectorDocument({
-          title: docTitle,
-          sourceType: 'gdrive',
-          sourceUrl: webViewLink,
-          accessLevel: targetTier,
-          content: markdownContent,
-          userId: actor.uid,
-          metadata: {
-            provider: 'google_workspace',
-            fileId: fileId || googleDocJson?.documentId || 'structural_doc',
-          },
-        });
+        const verifiedBinding = resolveVerifiedGoogleBindingEmail(req);
+        if (!verifiedBinding.ok) {
+          await recordSecurityAuditEvent({
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'connector.gdrive_import_denied',
+            targetResource: `connector:gdrive:${fileId}`,
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: { reason: verifiedBinding.reason },
+          });
+          return res.status(403).json({
+            error: verifiedBinding.error,
+            reason: verifiedBinding.reason,
+          });
+        }
+
+        let pulled: Awaited<ReturnType<typeof pullGoogleDriveDocumentAsMarkdown>>;
+        try {
+          pulled = await pullGoogleDriveDocumentAsMarkdown({
+            fileId,
+            accessToken: googleAccessToken,
+            expectedActorEmail: verifiedBinding.email,
+            requireOwnership: normalizeRbacRole(actor.role) !== 'Admin',
+            fetchImpl: googleDriveFetch,
+            timeoutMs: googleDriveTimeoutMs,
+          });
+        } catch (pullErr) {
+          if (
+            isGoogleDriveAuthFailure(pullErr) ||
+            isGoogleDriveValidationFailure(pullErr) ||
+            isUpstreamConnectorFailure(pullErr)
+          ) {
+            await recordSecurityAuditEvent({
+              actorUid: actor.uid,
+              actorEmail: actor.email,
+              actorRole: actor.role,
+              action: 'connector.gdrive_import_denied',
+              targetResource: `connector:gdrive:${fileId}`,
+              outcome: 'denied',
+              requestId: req.requestId,
+              metadata: {
+                reason: isGoogleDriveAuthFailure(pullErr)
+                  ? pullErr.reason
+                  : isGoogleDriveValidationFailure(pullErr)
+                    ? pullErr.reason
+                    : 'google_upstream_failure',
+              },
+            });
+          }
+          throw pullErr;
+        }
+
+        const docTitle = pulled.title;
+        const markdownContent = pulled.markdown;
+        const webViewLink = pulled.sourceUrl;
+
+        let upserted: Awaited<ReturnType<typeof upsertConnectorDocument>>;
+        try {
+          upserted = await upsertConnectorDocument({
+            title: docTitle,
+            sourceType: 'gdrive',
+            sourceUrl: webViewLink,
+            accessLevel: targetTier,
+            content: markdownContent,
+            userId: actor.uid,
+            actor: { uid: actor.uid, role: actor.role },
+            metadata: {
+              provider: 'google_workspace',
+              fileId: pulled.fileId,
+              mimeType: pulled.mimeType,
+              verifiedGoogleEmail: pulled.verifiedGoogleEmail,
+              ownedByActor: pulled.ownedByActor,
+            },
+          });
+          if (upserted.adminOverride || upserted.reclassified) {
+            await recordSecurityAuditEvent({
+              actorUid: actor.uid,
+              actorEmail: actor.email,
+              actorRole: actor.role,
+              action: upserted.adminOverride
+                ? 'authz.document_admin_override'
+                : 'authz.document_reclassified',
+              targetResource: `document:${upserted.documentId}`,
+              outcome: 'success',
+              requestId: req.requestId,
+              metadata: {
+                sourceType: 'gdrive',
+                sourceUrl: webViewLink,
+                previousOwnerUid: upserted.previousOwnerUid,
+                previousAccessLevel: upserted.previousAccessLevel,
+                newAccessLevel: upserted.accessLevel,
+                adminOverride: upserted.adminOverride,
+                reclassified: upserted.reclassified,
+              },
+            });
+          }
+        } catch (upsertErr) {
+          if (isAuthorizationFailure(upsertErr)) {
+            await recordSecurityAuditEvent({
+              actorUid: actor.uid,
+              actorEmail: actor.email,
+              actorRole: actor.role,
+              action: 'authz.document_overwrite_denied',
+              targetResource: `connector:gdrive:${pulled.fileId}`,
+              outcome: 'denied',
+              requestId: req.requestId,
+              metadata: {
+                reason: 'owner_mismatch_or_tier_forbidden',
+                sourceUrl: webViewLink,
+                requestedTier: targetTier,
+              },
+            });
+          }
+          throw upsertErr;
+        }
 
         const syncLog = await recordConnectorSyncLog({
           provider: 'gdrive',
@@ -1780,7 +2735,7 @@ export function createApp(options: AppServerOptions = {}): Express {
           filesProcessed: 1,
           chunksUpserted: upserted.chunksUpserted,
           commitSha: null,
-          details: `Converted Google Doc "${docTitle}" to clean Markdown (${markdownContent.length} chars) and upserted ${upserted.chunksUpserted} semantic vector chunks.`,
+          details: `Verified and imported Google Drive document "${docTitle}" (${markdownContent.length} chars) and upserted ${upserted.chunksUpserted} semantic vector chunks.`,
         });
 
         await recordSecurityAuditEvent({
@@ -1792,8 +2747,10 @@ export function createApp(options: AppServerOptions = {}): Express {
           outcome: 'success',
           requestId: req.requestId,
           metadata: {
+            fileId: pulled.fileId,
             accessLevel: targetTier,
             chunksUpserted: upserted.chunksUpserted,
+            ownedByActor: pulled.ownedByActor,
           },
         });
 
@@ -1824,7 +2781,10 @@ export function createApp(options: AppServerOptions = {}): Express {
     async (req: AuthRequest, res: Response) => {
       try {
         const actor = req.authUser!;
-        const data = await getOverviewPayload(actor.role);
+        const data = await getOverviewPayload({
+          uid: actor.uid,
+          role: actor.role,
+        });
         res.json(data);
       } catch (error: unknown) {
         return sendSafeServerError(req, res, 'Failed to load overview', error);
@@ -1915,24 +2875,34 @@ export function createApp(options: AppServerOptions = {}): Express {
     '/api/ratelimit/reset',
     requireAuthentication,
     requirePermission('ratelimit:reset'),
-    async (req: AuthRequest, res: Response) => {
-      const actor = req.authUser!;
-      resetRateLimitBuckets();
-      await recordSecurityAuditEvent({
-        actorUid: actor.uid,
-        actorEmail: actor.email,
-        actorRole: actor.role,
-        action: 'ratelimit.reset',
-        targetResource: 'ratelimit:global',
-        outcome: 'success',
-        requestId: req.requestId,
-      });
-      res.json({ reset: true, rateLimit: getRateLimitStatus() });
-    }
+    asyncRoute(async (req: AuthRequest, res: Response) => {
+      try {
+        const actor = req.authUser!;
+        resetRateLimitBuckets();
+        await recordSecurityAuditEvent({
+          actorUid: actor.uid,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'ratelimit.reset',
+          targetResource: 'ratelimit:global',
+          outcome: 'success',
+          requestId: req.requestId,
+        });
+        res.json({ reset: true, rateLimit: getRateLimitStatus() });
+      } catch (error: unknown) {
+        return sendSafeServerError(
+          req,
+          res,
+          'Failed to reset rate limits',
+          error
+        );
+      }
+    })
   );
 
   app.post(
     '/api/telemetry/client-error',
+    createRateLimitMiddleware('client_error'),
     requireAuthentication,
     (req: AuthRequest, res: Response) => {
       const parsed = ClientErrorTelemetrySchema.safeParse(req.body);
@@ -1989,6 +2959,26 @@ export function createApp(options: AppServerOptions = {}): Express {
         const { title, sourceType, sourceUrl, accessLevel, content } =
           parsed.data;
 
+        if (sourceType === 'github' || sourceType === 'gdrive') {
+          await recordSecurityAuditEvent({
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'authz.denied',
+            targetResource: `documents:connector_generic_ingest:${sourceType}`,
+            outcome: 'denied',
+            requestId: req.requestId,
+            metadata: {
+              reason: 'connector_source_via_generic_ingest_forbidden',
+              sourceType,
+              sourceUrl: sourceUrl || null,
+            },
+          });
+          return res.status(403).json({
+            error: `Forbidden: Connector documents (${sourceType}) cannot be registered through POST /api/documents. Use the authorized connector sync/import routes so repository allowlists and ownership checks are enforced.`,
+          });
+        }
+
         if (
           accessLevel === 'Admin' &&
           !roleHasPermission(actor.role, 'sources:ingest:admin')
@@ -2016,6 +3006,7 @@ export function createApp(options: AppServerOptions = {}): Express {
           accessLevel,
           content,
           userId: actor.uid,
+          actor: { uid: actor.uid, role: actor.role },
         });
 
         await recordSecurityAuditEvent({
@@ -2069,23 +3060,65 @@ export function createApp(options: AppServerOptions = {}): Express {
 
   app.post(
     '/api/tools/execute',
+    createRateLimitMiddleware('tools'),
     requireAuthentication,
     requirePermission('assistant:use'),
-    (req: AuthRequest, res: Response) => {
-      const parsed = ExecuteToolRequestSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return res.status(400).json({
-          error:
-            parsed.error.issues[0]?.message || 'Invalid tool execution payload.',
+    asyncRoute(async (req: AuthRequest, res: Response) => {
+      try {
+        const actor = req.authUser!;
+        const parsed = ExecuteToolRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({
+            error:
+              parsed.error.issues[0]?.message ||
+              'Invalid tool execution payload.',
+          });
+        }
+
+        const outcome = await authorizeAndExecuteTool({
+          actor: { uid: actor.uid, email: actor.email, role: actor.role },
+          toolName: parsed.data.toolName,
+          args: parsed.data.args,
+          confirmationToken: parsed.data.confirmationToken,
+          invocationSource: 'api',
+          requestId: req.requestId,
         });
+
+        if (outcome.status === 'executed') {
+          return res.status(200).json({ invocation: outcome.invocation });
+        }
+        if (outcome.status === 'confirmation_required') {
+          return res.status(202).json({
+            confirmationRequired: true,
+            message: outcome.message,
+            confirmation: outcome.confirmation,
+          });
+        }
+        if (outcome.status === 'denied') {
+          return res.status(403).json({
+            error: outcome.error,
+            reason: outcome.reason,
+          });
+        }
+        if (outcome.status === 'disabled') {
+          return res.status(503).json({
+            error: outcome.error,
+            reason: outcome.reason,
+          });
+        }
+        if (outcome.status === 'validation_error') {
+          return res.status(400).json({ error: outcome.error });
+        }
+        return res.status(outcome.statusCode).json({ error: outcome.error });
+      } catch (error: unknown) {
+        return sendSafeServerError(
+          req,
+          res,
+          'Failed to execute agentic tool',
+          error
+        );
       }
-      const invocation = executeEnterpriseTool(
-        parsed.data.toolName,
-        parsed.data.args,
-        req.requestId
-      );
-      res.json({ invocation });
-    }
+    })
   );
 
   app.post(
@@ -2131,15 +3164,20 @@ export function createApp(options: AppServerOptions = {}): Express {
               activeRole
             );
 
-            const highestTier: RbacRole = chunks.some(
-              (c) => c.accessLevel === 'Admin'
-            )
-              ? 'Admin'
-              : chunks.some((c) => c.accessLevel === 'Manager')
-                ? 'Manager'
-                : 'Engineer';
+            const highestTier: RbacRole = [
+              activeRole,
+              ...chunks.map((c) => normalizeRbacRole(c.accessLevel)),
+              ...(cached.toolCalls || []).map((tc) => {
+                const policy =
+                  TOOL_POLICY_REGISTRY[
+                    tc.toolName as keyof typeof TOOL_POLICY_REGISTRY
+                  ];
+                return policy ? policy.requiredRole : 'Engineer';
+              }),
+            ].reduce<RbacRole>((acc, r) => maxRbacRole(acc, r), activeRole);
 
             await recordQueryLog({
+              userUid: actor.uid,
               userHandle,
               channel: channel || 'Playground',
               query: promptText,
@@ -2171,6 +3209,7 @@ export function createApp(options: AppServerOptions = {}): Express {
               searchMode: activeSearchMode,
               activeRole,
               toolCalls: cached.toolCalls || [],
+              pendingConfirmations: [],
               chunks: chunks.map((c) => ({
                 documentTitle: c.documentTitle,
                 sourceType: c.sourceType,
@@ -2186,6 +3225,11 @@ export function createApp(options: AppServerOptions = {}): Express {
           }
         }
 
+        // Mission 001.8.5 (F-04): Capture database-backed cache generation BEFORE
+        // retrieval and synthesis so concurrent document mutations or cache purges
+        // prevent stale responses from repopulating `semantic_cache`.
+        const cacheGeneration = await getSemanticCacheGeneration();
+
         const chunks = await searchKnowledgeChunks(
           promptText,
           4,
@@ -2196,29 +3240,44 @@ export function createApp(options: AppServerOptions = {}): Express {
         const ragResult = await synthesizeRagAnswer(
           promptText,
           chunks,
-          req.requestId
+          req.requestId,
+          { uid: actor.uid, email: actor.email, role: actor.role },
+          ragSynthesisOptions
         );
         const latencyMs = Math.max(120, Date.now() - startTime);
 
-        const highestTier: RbacRole = chunks.some(
-          (c) => c.accessLevel === 'Admin'
-        )
-          ? 'Admin'
-          : chunks.some((c) => c.accessLevel === 'Manager')
-            ? 'Manager'
-            : 'Engineer';
+        const highestTier: RbacRole = [
+          'Engineer' as RbacRole,
+          ...chunks.map((c) => normalizeRbacRole(c.accessLevel)),
+          ...ragResult.toolCalls.map((tc) => {
+            const policy =
+              TOOL_POLICY_REGISTRY[
+                tc.toolName as keyof typeof TOOL_POLICY_REGISTRY
+              ];
+            return policy ? policy.requiredRole : 'Engineer';
+          }),
+        ].reduce<RbacRole>((acc, r) => maxRbacRole(acc, r), 'Engineer');
 
-        await storeInSemanticCache({
-          query: promptText,
-          role: activeRole,
-          searchMode: activeSearchMode,
-          answer: ragResult.answer,
-          sources: ragResult.sources,
-          confidence: ragResult.confidence,
-          toolCalls: ragResult.toolCalls,
-        });
+        // Target E: Never cache responses involving tool executions, pending confirmations, or denied tool attempts
+        if (
+          ragResult.pendingConfirmations.length === 0 &&
+          ragResult.toolCalls.length === 0 &&
+          ragResult.deniedToolCount === 0
+        ) {
+          await storeInSemanticCache({
+            query: promptText,
+            role: activeRole,
+            searchMode: activeSearchMode,
+            answer: ragResult.answer,
+            sources: ragResult.sources,
+            confidence: ragResult.confidence,
+            toolCalls: ragResult.toolCalls,
+            expectedGeneration: cacheGeneration,
+          });
+        }
 
         await recordQueryLog({
+          userUid: actor.uid,
           userHandle,
           channel: channel || 'Playground',
           query: promptText,
@@ -2249,6 +3308,7 @@ export function createApp(options: AppServerOptions = {}): Express {
           searchMode: activeSearchMode,
           activeRole,
           toolCalls: ragResult.toolCalls,
+          pendingConfirmations: ragResult.pendingConfirmations,
           chunks: chunks.map((c) => ({
             documentTitle: c.documentTitle,
             sourceType: c.sourceType,
@@ -2273,11 +3333,83 @@ export function createApp(options: AppServerOptions = {}): Express {
     requirePermission('knowledge:read'),
     async (req: AuthRequest, res: Response) => {
       try {
-        const role = req.authUser!.role;
-        const logs = await getRecentQueryLogs(role);
-        res.json({ logs, activeRole: role });
+        const actor = req.authUser!;
+        const logs = await getRecentQueryLogs(
+          {
+            uid: actor.uid,
+            role: actor.role,
+          },
+          { breakGlass: false }
+        );
+        res.json({
+          logs,
+          activeRole: actor.role,
+          redactedByDefault: actor.role === 'Admin',
+        });
       } catch (error: unknown) {
         return sendSafeServerError(req, res, 'Failed to fetch query logs', error);
+      }
+    }
+  );
+
+  // Mission 001.8 (Decision 3 / Admin Option B): Audited break-glass unredacted query log inspection
+  app.post(
+    '/api/logs/break-glass',
+    requireAuthentication,
+    requirePermission('audit:read'),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const actor = req.authUser!;
+        const parsed = QueryLogBreakGlassRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({
+            error:
+              parsed.error.issues[0]?.message ||
+              'A break-glass audit justification (10-300 characters) is required.',
+          });
+        }
+
+        const { reason, limit } = parsed.data;
+        const auditedAt = new Date().toISOString();
+
+        // Fail closed: persist the break-glass audit event BEFORE releasing unredacted prompts/answers
+        await recordSecurityAuditEvent({
+          actorUid: actor.uid,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'audit.query_logs_break_glass',
+          targetResource: 'query_logs:unredacted',
+          outcome: 'success',
+          requestId: req.requestId,
+          metadata: {
+            reason,
+            limit,
+            auditedAt,
+          },
+        });
+
+        const logs = await getRecentQueryLogs(
+          {
+            uid: actor.uid,
+            role: actor.role,
+          },
+          { breakGlass: true, limit }
+        );
+
+        res.json({
+          logs,
+          activeRole: actor.role,
+          breakGlass: true,
+          auditedAt,
+          reason,
+        });
+      } catch (error: unknown) {
+        return sendSafeServerError(
+          req,
+          res,
+          'Failed to execute audited break-glass query log retrieval',
+          error
+        );
       }
     }
   );
@@ -2351,6 +3483,7 @@ export function createApp(options: AppServerOptions = {}): Express {
       const welcome = buildWelcomeMessage(event.channel || '#eng-onboarding');
       const latencyMs = Math.max(12, Date.now() - startTime);
       await recordQueryLog({
+        userUid: null,
         userHandle: event.user || '@new.hire',
         channel: `Slack ${event.channel || '#eng-onboarding'}`,
         query: '[Event: member_joined_channel] Proactive onboarding greeting',
@@ -2410,6 +3543,7 @@ export function createApp(options: AppServerOptions = {}): Express {
     if (cached.hit && cached.answer) {
       const latencyMs = Math.max(10, Date.now() - startTime);
       await recordQueryLog({
+        userUid: null,
         userHandle: event.user || '@slack.engineer',
         channel: `Slack ${event.channel || '#eng-onboarding'}`,
         query: cleanQuestion,
@@ -2441,6 +3575,10 @@ export function createApp(options: AppServerOptions = {}): Express {
       };
     }
 
+    // Mission 001.8.5 (F-04): Capture database-backed cache generation BEFORE
+    // retrieval and synthesis so concurrent mutations prevent stale cache writes.
+    const cacheGeneration = await getSemanticCacheGeneration();
+
     const chunks = await searchKnowledgeChunks(
       cleanQuestion,
       4,
@@ -2450,21 +3588,31 @@ export function createApp(options: AppServerOptions = {}): Express {
     const ragResult = await synthesizeRagAnswer(
       cleanQuestion,
       chunks,
-      requestId
+      requestId,
+      { uid: 'webhook:slack', role: slackRole },
+      ragSynthesisOptions
     );
     const latencyMs = Math.max(140, Date.now() - startTime);
 
-    await storeInSemanticCache({
-      query: cleanQuestion,
-      role: slackRole,
-      searchMode: 'hybrid_rrf',
-      answer: ragResult.answer,
-      sources: ragResult.sources,
-      confidence: ragResult.confidence,
-      toolCalls: ragResult.toolCalls,
-    });
+    if (
+      ragResult.pendingConfirmations.length === 0 &&
+      ragResult.toolCalls.length === 0 &&
+      ragResult.deniedToolCount === 0
+    ) {
+      await storeInSemanticCache({
+        query: cleanQuestion,
+        role: slackRole,
+        searchMode: 'hybrid_rrf',
+        answer: ragResult.answer,
+        sources: ragResult.sources,
+        confidence: ragResult.confidence,
+        toolCalls: ragResult.toolCalls,
+        expectedGeneration: cacheGeneration,
+      });
+    }
 
     await recordQueryLog({
+      userUid: null,
       userHandle: event.user || '@slack.engineer',
       channel: `Slack ${event.channel || '#eng-onboarding'}`,
       query: cleanQuestion,
@@ -2760,7 +3908,13 @@ export function createApp(options: AppServerOptions = {}): Express {
         const ragResult = await synthesizeRagAnswer(
           cleanQuestion,
           chunks,
-          req.requestId
+          req.requestId,
+          {
+            uid: req.authUser?.uid || 'dev:slack-sim',
+            email: req.authUser?.email,
+            role: 'Engineer',
+          },
+          ragSynthesisOptions
         );
 
         return res.status(200).json({
@@ -2789,6 +3943,14 @@ export function createApp(options: AppServerOptions = {}): Express {
       }
     }
   );
+
+  // Explicit JSON 404 catch-all for unknown /api/* routes so SPA fallback never returns HTML for API typos
+  app.all('/api/*', (req: TelemetryRequest, res: Response) => {
+    return res.status(404).json({
+      error: `API route not found: ${req.method} ${req.path}`,
+      requestId: req.requestId,
+    });
+  });
 
   // Global safe error handler
   app.use(

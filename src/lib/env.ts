@@ -24,7 +24,9 @@ const EnvSchema = z.object({
   SQL_DB_NAME: z.string().min(1).optional(),
   SQL_SSL_CA_PATH: z.string().min(1).optional(),
   CONNECTOR_TOKEN_ENCRYPTION_KEY: z.string().min(32).optional(),
+  CONNECTOR_TOKEN_ENCRYPTION_KEY_PREVIOUS: z.string().min(32).optional(),
   OAUTH_STATE_COOKIE_SECRET: z.string().min(32).optional(),
+  OAUTH_STATE_COOKIE_SECRET_PREVIOUS: z.string().min(32).optional(),
   HIPPOCAMPUS_ALLOW_IN_MEMORY_FALLBACK: z.enum(['true', 'false']).optional(),
   GITHUB_WEBHOOK_SECRET: z.string().min(16).optional(),
   GITHUB_ALLOWED_REPOS: z.string().optional(),
@@ -56,15 +58,14 @@ export interface EnvValidationReport {
 let cachedEnvReport: EnvValidationReport | null = null;
 let parsedEnvCache: ValidatedEnv | null = null;
 
-function isPlaceholder(val?: string): boolean {
+const TEMPLATE_PLACEHOLDER_REGEX = /^(?:MY|YOUR)_[A-Z0-9_]+$/;
+
+export function isPlaceholder(val?: string): boolean {
   if (!val) return true;
   const trimmed = val.trim();
-  return (
-    trimmed.length === 0 ||
-    trimmed.startsWith('MY_') ||
-    trimmed.startsWith('YOUR_') ||
-    trimmed === 'placeholder'
-  );
+  if (trimmed.length === 0) return true;
+  if (trimmed.toLowerCase() === 'placeholder') return true;
+  return TEMPLATE_PLACEHOLDER_REGEX.test(trimmed);
 }
 
 export function resetEnvCacheForTesting(): void {
@@ -83,10 +84,38 @@ export function hasExplicitDatabaseConfig(): boolean {
   return hasHost && hasUser && hasPassword && hasDbName;
 }
 
+function isValidHttpsUrl(raw?: string): boolean {
+  if (!raw || isPlaceholder(raw)) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isValidAesKeyMaterial(raw?: string): boolean {
+  if (!raw || isPlaceholder(raw)) return false;
+  const trimmed = raw.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return true;
+  const b64 = Buffer.from(trimmed, 'base64');
+  if (
+    b64.length === 32 &&
+    b64.toString('base64').replace(/=+$/, '') === trimmed.replace(/=+$/, '')
+  ) {
+    return true;
+  }
+  return trimmed.length >= 32;
+}
+
 /**
- * Mission 001.6 (AUD-003, AUD-015): Fail-closed production startup configuration guard.
- * Refuses to boot in production if in-memory fallback is explicitly enabled or if
- * PostgreSQL credentials/connection settings are absent.
+ * Mission 001.6 + 001.8 (AUD-003, AUD-015, NEW-009): Fail-closed production startup configuration guard.
+ * Refuses to boot in production when critical security prerequisites are missing or misconfigured:
+ * - HIPPOCAMPUS_ALLOW_IN_MEMORY_FALLBACK=true
+ * - Missing PostgreSQL configuration
+ * - Missing/non-HTTPS APP_URL or empty CORS allowlist (ALLOWED_ORIGINS/APP_URL)
+ * - Missing or weak CONNECTOR_TOKEN_ENCRYPTION_KEY
+ * - Partially configured GitHub OAuth credentials
  */
 export function assertSafeProductionConfig(): void {
   if (process.env.NODE_ENV !== 'production') {
@@ -100,6 +129,28 @@ export function assertSafeProductionConfig(): void {
   if (!hasExplicitDatabaseConfig()) {
     throw new Error(
       'FATAL SECURITY MISCONFIGURATION: PostgreSQL configuration (DATABASE_URL or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME) is mandatory in production.'
+    );
+  }
+  if (!isValidHttpsUrl(process.env.APP_URL)) {
+    throw new Error(
+      'FATAL SECURITY MISCONFIGURATION: APP_URL must be set to a valid https:// origin in production.'
+    );
+  }
+  if (getAllowedOrigins({ NODE_ENV: 'production' }).length === 0) {
+    throw new Error(
+      'FATAL SECURITY MISCONFIGURATION: ALLOWED_ORIGINS (or APP_URL) must define at least one explicit origin in production.'
+    );
+  }
+  if (!isValidAesKeyMaterial(process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY)) {
+    throw new Error(
+      'FATAL SECURITY MISCONFIGURATION: CONNECTOR_TOKEN_ENCRYPTION_KEY (32-byte hex/base64 or >=32-char secret) is mandatory in production.'
+    );
+  }
+  const hasGhId = !isPlaceholder(process.env.GITHUB_CLIENT_ID);
+  const hasGhSecret = !isPlaceholder(process.env.GITHUB_CLIENT_SECRET);
+  if (hasGhId !== hasGhSecret) {
+    throw new Error(
+      'FATAL SECURITY MISCONFIGURATION: GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must either both be configured or both be omitted in production.'
     );
   }
 }
@@ -168,11 +219,21 @@ export function validateRuntimeEnv(): {
     )
       ? undefined
       : process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY?.trim(),
+    CONNECTOR_TOKEN_ENCRYPTION_KEY_PREVIOUS: isPlaceholder(
+      process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY_PREVIOUS
+    )
+      ? undefined
+      : process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY_PREVIOUS?.trim(),
     OAUTH_STATE_COOKIE_SECRET: isPlaceholder(
       process.env.OAUTH_STATE_COOKIE_SECRET
     )
       ? undefined
       : process.env.OAUTH_STATE_COOKIE_SECRET?.trim(),
+    OAUTH_STATE_COOKIE_SECRET_PREVIOUS: isPlaceholder(
+      process.env.OAUTH_STATE_COOKIE_SECRET_PREVIOUS
+    )
+      ? undefined
+      : process.env.OAUTH_STATE_COOKIE_SECRET_PREVIOUS?.trim(),
     HIPPOCAMPUS_ALLOW_IN_MEMORY_FALLBACK:
       process.env.HIPPOCAMPUS_ALLOW_IN_MEMORY_FALLBACK === 'true' ||
       process.env.HIPPOCAMPUS_ALLOW_IN_MEMORY_FALLBACK === 'false'
@@ -312,8 +373,8 @@ export function validateRuntimeEnv(): {
           : 'fallback',
       description:
         parsed.UPSTASH_REDIS_REST_URL && parsed.UPSTASH_REDIS_REST_TOKEN
-          ? 'Upstash Redis distributed rate-limiter connected'
-          : 'Hybrid in-memory + PostgreSQL L1/L2 store active',
+          ? 'Upstash Redis distributed rate-limiter configured'
+          : 'Process-local bounded in-memory rate limiter active (non-distributed; configure Upstash Redis for multi-replica rate limiting)',
     },
   ];
 
@@ -404,16 +465,117 @@ export function getAllowedOrigins(envOverride?: Partial<ValidatedEnv>): string[]
   return Array.from(origins);
 }
 
+const GITHUB_REPO_ALLOWLIST_ENTRY_REGEX = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
+
+function isValidGithubRepoAllowlistEntry(entry: string): boolean {
+  if (!GITHUB_REPO_ALLOWLIST_ENTRY_REGEX.test(entry)) return false;
+  if (entry.includes('..')) return false;
+  const [owner, repo] = entry.split('/');
+  if (!owner || !repo || owner === '.' || repo === '.') return false;
+  return true;
+}
+
+export function parseAllowedGithubRepos(): {
+  allowed: string[];
+  invalidEntries: string[];
+} {
+  const raw = process.env.GITHUB_ALLOWED_REPOS;
+  if (!raw || raw.trim().length === 0 || isPlaceholder(raw)) {
+    return { allowed: [], invalidEntries: [] };
+  }
+  const allowed: string[] = [];
+  const invalidEntries: string[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim().toLowerCase();
+    if (!trimmed) continue;
+    if (isValidGithubRepoAllowlistEntry(trimmed)) {
+      allowed.push(trimmed);
+    } else {
+      invalidEntries.push(trimmed);
+    }
+  }
+  return { allowed, invalidEntries };
+}
+
 /**
- * Explicit GitHub repository allowlist for webhook ingestion.
+ * Explicit GitHub repository allowlist for manual sync and webhook ingestion (NEW-004).
  */
 export function getAllowedGithubRepos(): string[] {
-  const raw = process.env.GITHUB_ALLOWED_REPOS;
-  if (!raw || isPlaceholder(raw)) return [];
-  return raw
-    .split(',')
-    .map((r) => r.trim().toLowerCase())
-    .filter((r) => /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(r));
+  return parseAllowedGithubRepos().allowed;
+}
+
+export interface GithubRepoAuthorizationResult {
+  allowed: boolean;
+  normalizedRepo: string;
+  statusCode?: 400 | 403 | 503;
+  reason?:
+    | 'invalid_repo_format'
+    | 'github_allowed_repos_not_configured'
+    | 'github_allowed_repos_malformed'
+    | 'repo_not_in_allowlist';
+  error?: string;
+}
+
+/**
+ * Mission 001.8 (NEW-004 & Target C): Shared repository allowlist authorization enforced identically
+ * across manual GitHub sync, production webhooks, and dev simulator routes.
+ * - Fails closed with HTTP 503 if GITHUB_ALLOWED_REPOS contains malformed entries (never drops to fail open).
+ * - Fails closed in production when GITHUB_ALLOWED_REPOS is empty/unset (HTTP 503).
+ * - Rejects repositories outside GITHUB_ALLOWED_REPOS with HTTP 403.
+ */
+export function authorizeGithubRepoSync(
+  repoFullName: string
+): GithubRepoAuthorizationResult {
+  const normalized = repoFullName.trim().toLowerCase();
+  if (!isValidGithubRepoAllowlistEntry(normalized)) {
+    return {
+      allowed: false,
+      normalizedRepo: normalized,
+      statusCode: 400,
+      reason: 'invalid_repo_format',
+      error: 'Invalid GitHub repository name. Expected owner/repo format.',
+    };
+  }
+
+  const { allowed: allowedRepos, invalidEntries } = parseAllowedGithubRepos();
+  if (invalidEntries.length > 0) {
+    return {
+      allowed: false,
+      normalizedRepo: normalized,
+      statusCode: 503,
+      reason: 'github_allowed_repos_malformed',
+      error:
+        'GITHUB_ALLOWED_REPOS contains malformed entries. Repository sync is disabled until allowlist entries use strict owner/repo syntax.',
+    };
+  }
+
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (isProd && allowedRepos.length === 0) {
+    return {
+      allowed: false,
+      normalizedRepo: normalized,
+      statusCode: 503,
+      reason: 'github_allowed_repos_not_configured',
+      error:
+        'GitHub repository synchronization is disabled until GITHUB_ALLOWED_REPOS is configured in production.',
+    };
+  }
+
+  if (allowedRepos.length > 0 && !allowedRepos.includes(normalized)) {
+    return {
+      allowed: false,
+      normalizedRepo: normalized,
+      statusCode: 403,
+      reason: 'repo_not_in_allowlist',
+      error: `Repository "${repoFullName}" is not permitted by GITHUB_ALLOWED_REPOS.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    normalizedRepo: normalized,
+  };
 }
 
 /**
@@ -455,6 +617,31 @@ export function isBootstrapAdminIdentity(params: {
 }
 
 /**
+ * Mission 001.8 (NEW-010): Strict HTTP/HTTPS URL validator rejecting dangerous URI schemes
+ * (`javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, etc.) and control characters.
+ */
+export const SafeHttpUrlSchema = z
+  .string()
+  .trim()
+  .max(500, 'URL cannot exceed 500 characters')
+  .refine((val) => {
+    if (val === '') return true;
+    try {
+      const parsed = new URL(val);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'URL must use a valid http:// or https:// scheme.');
+
+export const OptionalSafeHttpUrlSchema = z
+  .union([SafeHttpUrlSchema, z.null(), z.undefined()])
+  .transform((val) => {
+    if (!val || val.trim() === '') return null;
+    return val.trim();
+  });
+
+/**
  * Request Body Schemas for API Route Hardening (.strict() rejects unexpected fields)
  */
 export const IngestDocumentRequestSchema = z
@@ -467,7 +654,7 @@ export const IngestDocumentRequestSchema = z
     sourceType: z
       .enum(['file', 'url', 'slack', 'github', 'gdrive'])
       .default('file'),
-    sourceUrl: z.string().trim().max(500).optional().nullable(),
+    sourceUrl: OptionalSafeHttpUrlSchema.optional(),
     accessLevel: RbacRoleSchema.default('Engineer'),
     content: z
       .string()
@@ -522,15 +709,37 @@ export const ALLOWED_SETTING_KEYS = new Set([
   'auto_rechunk_on_update',
 ]);
 
+export const CANONICAL_TOOL_NAMES = [
+  'fetchJiraTicket',
+  'inspectGithubPullRequest',
+  'pingOnCallEngineer',
+  'checkServiceHealth',
+] as const;
+
+export type CanonicalToolName = (typeof CANONICAL_TOOL_NAMES)[number];
+
 export const ExecuteToolRequestSchema = z
   .object({
-    toolName: z.enum([
-      'fetchJiraTicket',
-      'fetchGithubPullRequest',
-      'pingOnCallEngineer',
-      'checkServiceHealth',
-    ]),
+    toolName: z.enum(CANONICAL_TOOL_NAMES),
     args: z.record(z.string(), z.unknown()).default({}),
+    confirmationToken: z.string().trim().min(16).max(256).optional(),
+  })
+  .strict();
+
+export const QueryLogBreakGlassRequestSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(
+        10,
+        'Break-glass audit justification must be at least 10 characters.'
+      )
+      .max(
+        300,
+        'Break-glass audit justification must be at most 300 characters.'
+      ),
+    limit: z.number().int().min(1).max(50).default(50),
   })
   .strict();
 
@@ -543,6 +752,7 @@ export const GithubSyncRequestSchema = z
         /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/,
         'Repository must be in owner/repo format'
       )
+      .refine((v) => !v.includes('..'), 'Repository name cannot contain path traversal')
       .default('Uchiha7madara-afk/Hippocampus'),
     branch: z
       .string()
@@ -550,9 +760,16 @@ export const GithubSyncRequestSchema = z
       .min(1)
       .max(100)
       .regex(/^[A-Za-z0-9._/-]+$/, 'Branch contains invalid characters')
+      .refine(
+        (v) =>
+          !v.includes('..') &&
+          !v.startsWith('/') &&
+          !v.endsWith('/') &&
+          !v.includes('//'),
+        'Branch contains prohibited path traversal or leading/trailing slash'
+      )
       .default('main'),
     accessLevel: RbacRoleSchema.default('Engineer'),
-    githubToken: z.string().trim().max(255).optional(),
   })
   .strict();
 
@@ -634,22 +851,15 @@ export const GdriveImportRequestSchema = z
       .trim()
       .min(3)
       .max(200)
-      .regex(/^[A-Za-z0-9_-]+$/, 'Invalid Google Drive fileId')
+      .regex(/^[A-Za-z0-9_-]+$/, 'Invalid Google Drive fileId'),
+    mimeType: z
+      .enum([
+        'application/vnd.google-apps.document',
+        'text/markdown',
+        'text/plain',
+      ])
       .optional(),
-    mimeType: z.string().trim().max(160).optional(),
     accessLevel: RbacRoleSchema.default('Engineer'),
-    googleDocJson: z
-      .object({
-        documentId: z.string().max(200).optional(),
-        title: z.string().max(180).optional(),
-        sourceUrl: z.string().url().max(500).optional(),
-        body: z
-          .object({
-            content: z.array(z.record(z.string(), z.unknown())).max(1000),
-          })
-          .optional(),
-      })
-      .optional(),
   })
   .strict();
 
@@ -770,6 +980,10 @@ export function canAccessTier(
 ): boolean {
   const normalizedResource = normalizeRbacRole(resourceTier || 'Engineer');
   return ROLE_WEIGHT[userRole] >= ROLE_WEIGHT[normalizedResource];
+}
+
+export function maxRbacRole(a: RbacRole, b: RbacRole): RbacRole {
+  return ROLE_WEIGHT[a] >= ROLE_WEIGHT[b] ? a : b;
 }
 
 export function getAllowedTiersForRole(userRole: RbacRole): RbacRole[] {

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { SafeMarkdown } from './SafeMarkdown';
 import {
   BookOpen,
   Bot,
@@ -12,6 +12,7 @@ import {
 import {
   AgentToolInvocation,
   HybridSearchMode,
+  PendingToolConfirmation,
   RetrievedChunkPreview,
 } from '../types/app.ts';
 
@@ -26,6 +27,7 @@ interface PlaygroundMessage {
   totalTokens?: number;
   searchMode?: HybridSearchMode;
   toolCalls?: AgentToolInvocation[];
+  pendingConfirmations?: PendingToolConfirmation[];
   chunks?: RetrievedChunkPreview[];
   timestamp: string;
 }
@@ -46,8 +48,12 @@ interface PlaygroundPanelProps {
     totalTokens?: number;
     searchMode?: HybridSearchMode;
     toolCalls?: AgentToolInvocation[];
+    pendingConfirmations?: PendingToolConfirmation[];
     chunks: RetrievedChunkPreview[];
   }>;
+  onConfirmTool?: (
+    confirmation: PendingToolConfirmation
+  ) => Promise<AgentToolInvocation>;
 }
 
 const STARTER_PROMPTS: { label: string; prompt: string; tag: string }[] = [
@@ -109,6 +115,7 @@ export function PlaygroundPanel({
   initialQuery,
   onClearInitialQuery,
   onSendQuery,
+  onConfirmTool,
 }: PlaygroundPanelProps) {
   const [messages, setMessages] = useState<PlaygroundMessage[]>([
     {
@@ -123,6 +130,7 @@ export function PlaygroundPanel({
       totalTokens: 0,
       searchMode: 'hybrid_rrf',
       toolCalls: [],
+      pendingConfirmations: [],
       chunks: [],
       timestamp: new Date().toLocaleTimeString([], {
         hour: '2-digit',
@@ -134,6 +142,7 @@ export function PlaygroundPanel({
   const [bypassCache, setBypassCache] = useState(false);
   const [searchMode, setSearchMode] = useState<HybridSearchMode>('hybrid_rrf');
   const [loading, setLoading] = useState(false);
+  const [confirmingToken, setConfirmingToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openChunksId, setOpenChunksId] = useState<string | null>(null);
   const [openToolsId, setOpenToolsId] = useState<string | null>(null);
@@ -179,6 +188,7 @@ export function PlaygroundPanel({
         totalTokens: res.totalTokens,
         searchMode: res.searchMode || searchMode,
         toolCalls: res.toolCalls || [],
+        pendingConfirmations: res.pendingConfirmations || [],
         chunks: res.chunks,
         timestamp: new Date().toLocaleTimeString([], {
           hour: '2-digit',
@@ -200,6 +210,40 @@ export function PlaygroundPanel({
     }
   };
 
+  const handleApproveToolConfirmation = async (
+    msgId: string,
+    confirmation: PendingToolConfirmation
+  ) => {
+    if (!onConfirmTool || confirmingToken) return;
+    setError(null);
+    setConfirmingToken(confirmation.confirmationToken);
+    try {
+      const invocation = await onConfirmTool(confirmation);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                toolCalls: [...(m.toolCalls || []), invocation],
+                pendingConfirmations: (m.pendingConfirmations || []).filter(
+                  (c) => c.confirmationToken !== confirmation.confirmationToken
+                ),
+              }
+            : m
+        )
+      );
+      setOpenToolsId(msgId);
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Tool confirmation failed or expired.'
+      );
+    } finally {
+      setConfirmingToken(null);
+    }
+  };
+
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     submitQuestion(input);
@@ -211,7 +255,6 @@ export function PlaygroundPanel({
       onClearInitialQuery?.();
       submitQuestion(q);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQuery]);
 
   const formatSearchModeLabel = (mode?: HybridSearchMode) => {
@@ -328,7 +371,7 @@ export function PlaygroundPanel({
                       <p>{msg.content}</p>
                     ) : (
                       <div className="prose prose-invert prose-xs max-w-none space-y-2">
-                        <ReactMarkdown>{msg.content}</ReactMarkdown>
+                        <SafeMarkdown>{msg.content}</SafeMarkdown>
                       </div>
                     )}
                   </div>
@@ -418,6 +461,51 @@ export function PlaygroundPanel({
                           </>
                         )}
                       </div>
+
+                      {/* Pending Human-in-the-Loop Tool Confirmation Cards (NEW-003) */}
+                      {msg.pendingConfirmations &&
+                        msg.pendingConfirmations.length > 0 && (
+                          <div className="space-y-2">
+                            {msg.pendingConfirmations.map((conf) => (
+                              <div
+                                key={conf.confirmationToken}
+                                className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-2"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-mono font-semibold text-amber-300">
+                                    Confirmation Required: {conf.toolName}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-slate-400">
+                                    Requires {conf.requiredRole}+ · Single-Use
+                                  </span>
+                                </div>
+                                <p className="text-slate-200">{conf.summary}</p>
+                                <pre className="overflow-x-auto rounded bg-slate-950/90 p-2 font-mono text-[10px] text-slate-300">
+                                  {JSON.stringify(conf.args, null, 2)}
+                                </pre>
+                                {onConfirmTool && (
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      confirmingToken === conf.confirmationToken
+                                    }
+                                    onClick={() =>
+                                      handleApproveToolConfirmation(
+                                        msg.id,
+                                        conf
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-300 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {confirmingToken === conf.confirmationToken
+                                      ? 'Executing Confirmed Tool...'
+                                      : 'Approve & Execute Tool'}
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
                       {/* Expandable Agentic Function Call Inspector */}
                       {showTools && msg.toolCalls && msg.toolCalls.length > 0 && (

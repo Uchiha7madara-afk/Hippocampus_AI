@@ -28,6 +28,19 @@ export interface AgentToolInvocation {
   durationMs: number;
 }
 
+export interface PendingToolConfirmation {
+  confirmationToken: string;
+  toolName:
+    | 'fetchJiraTicket'
+    | 'inspectGithubPullRequest'
+    | 'pingOnCallEngineer'
+    | 'checkServiceHealth';
+  args: Record<string, unknown>;
+  expiresAt: string;
+  summary: string;
+  requiredRole: RbacRole;
+}
+
 export interface IndexedDocument {
   id: number;
   userId: string | null;
@@ -44,6 +57,7 @@ export interface IndexedDocument {
 
 export interface QueryLogItem {
   id: number;
+  userUid?: string | null;
   userHandle: string;
   channel: string;
   query: string;
@@ -60,6 +74,8 @@ export interface QueryLogItem {
   searchMode: string;
   requiredRole: RbacRole;
   toolCalls: AgentToolInvocation[];
+  redacted?: boolean;
+  legacyOwner?: boolean;
   createdAt: string;
 }
 
@@ -271,6 +287,7 @@ export interface GoogleDriveDocCandidate {
 export interface ConnectorsOverviewPayload {
   githubOAuthConfigured: boolean;
   githubSessionConnected: boolean;
+  githubReconnectRequired?: boolean;
   githubConnectedUser?: string | null;
   googleWorkspaceScopes: string[];
   syncLogs: ConnectorSyncLogItem[];

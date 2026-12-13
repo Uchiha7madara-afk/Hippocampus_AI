@@ -28,6 +28,7 @@ import {
   OnboardingPayload,
   OnboardingPhase,
   OverviewPayload,
+  PendingToolConfirmation,
   QueryLogItem,
   RbacRole,
   RetrievedChunkPreview,
@@ -296,6 +297,7 @@ function HippocampusShell() {
     totalTokens?: number;
     searchMode?: HybridSearchMode;
     toolCalls?: AgentToolInvocation[];
+    pendingConfirmations?: PendingToolConfirmation[];
     chunks: RetrievedChunkPreview[];
   }> => {
     const res = await authFetch('/api/chat', {
@@ -313,6 +315,27 @@ function HippocampusShell() {
     }
     await refreshWorkspaceData();
     return data;
+  };
+
+  const handleConfirmToolExecution = async (
+    confirmation: PendingToolConfirmation
+  ): Promise<AgentToolInvocation> => {
+    const res = await authFetch('/api/tools/execute', {
+      method: 'POST',
+      body: JSON.stringify({
+        toolName: confirmation.toolName,
+        args: confirmation.args,
+        confirmationToken: confirmation.confirmationToken,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.invocation) {
+      throw new Error(
+        data.error || 'Failed to execute confirmed agentic tool.'
+      );
+    }
+    await refreshWorkspaceData();
+    return data.invocation as AgentToolInvocation;
   };
 
   const handleTriggerSlackEvent = async (payload: {
@@ -392,6 +415,24 @@ function HippocampusShell() {
   const handleResetRateLimit = async () => {
     await authFetch('/api/ratelimit/reset', { method: 'POST' });
     await refreshWorkspaceData();
+  };
+
+  const handleRequestQueryLogBreakGlass = async (reason: string) => {
+    const res = await authFetch('/api/logs/break-glass', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        data.error || 'Audited break-glass query log access denied.'
+      );
+    }
+    return {
+      logs: (data.logs || []) as QueryLogItem[],
+      auditedAt: (data.auditedAt || new Date().toISOString()) as string,
+      reason: (data.reason || reason) as string,
+    };
   };
 
   if (mode === 'landing') {
@@ -669,6 +710,7 @@ function HippocampusShell() {
                 initialQuery={playgroundPrompt}
                 onClearInitialQuery={() => setPlaygroundPrompt(null)}
                 onSendQuery={handleSendPlaygroundQuery}
+                onConfirmTool={handleConfirmToolExecution}
               />
             )}
 
@@ -683,6 +725,11 @@ function HippocampusShell() {
                 logs={logs}
                 loading={loadingData}
                 activeRole={activeRole}
+                onRequestBreakGlass={
+                  activeRole === 'Admin'
+                    ? handleRequestQueryLogBreakGlass
+                    : undefined
+                }
               />
             )}
           </ErrorBoundary>

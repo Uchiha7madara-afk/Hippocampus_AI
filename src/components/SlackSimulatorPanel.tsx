@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { SafeMarkdown } from './SafeMarkdown';
 import {
   Check,
   Copy,
@@ -358,7 +358,7 @@ export function SlackSimulatorPanel({
                   </span>
                 </div>
                 <div className="prose prose-invert prose-xs max-w-none text-slate-200">
-                  <ReactMarkdown>{ev.botReply}</ReactMarkdown>
+                  <SafeMarkdown>{ev.botReply}</SafeMarkdown>
                 </div>
                 {ev.sources.length > 0 && (
                   <p className="pt-1 text-[11px] text-slate-400">

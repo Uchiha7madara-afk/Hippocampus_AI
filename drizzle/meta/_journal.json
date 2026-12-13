@@ -15,6 +15,27 @@
       "when": 1795833650432,
       "tag": "0001_mission001_6_security_remediation",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795839080837,
+      "tag": "0002_mission001_8_security_remediation",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796727423926,
+      "tag": "0003_mission001_8_approved_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796971906977,
+      "tag": "0004_mission001_8_5_cache_generation",
+      "breakpoints": true
     }
   ]
 }

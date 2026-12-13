@@ -18,21 +18,27 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 (>=24.12.0)
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install Dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-fund
+
+      - name: Production Dependency Vulnerability Gate (npm audit)
+        run: npm audit --omit=dev --audit-level=moderate
 
       - name: Run TypeScript Strict Typecheck (tsc --noEmit)
+        run: npm run typecheck
+
+      - name: Run Genuine Static Linter (ESLint)
         run: npm run lint
 
       - name: Verify Drizzle Migration Snapshots (drizzle-kit check)
         run: npx drizzle-kit check --config=src/db/drizzle.config.ts
 
-      - name: Run Mission 001.6 Adversarial Security & PostgreSQL Integration Suites
+      - name: Run Mission 001.8 Adversarial Security & PGlite (PG 19 WASM) Suites
         run: npm run test:security
 
       - name: Verify Production Vite Bundle Build
@@ -42,7 +48,7 @@ jobs:
         run: npm run benchmark
 
   drizzle-migration-dry-run:
-    name: Drizzle ORM & pgvector Migration Dry-Run
+    name: Genuine PostgreSQL 16 Verification, Drizzle Migration & Node 24 Production Smoke Test
     runs-on: ubuntu-latest
     needs: lint-typecheck-and-security
     services:
@@ -71,20 +77,54 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 (>=24.12.0)
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install Dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-fund
 
       - name: Enable pgvector Extension
         run: |
           PGPASSWORD=postgres_ci_password psql -h localhost -U postgres -d hippocampus_ci -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
-      - name: Drizzle Schema Push Dry-Run Verification
-        run: npx drizzle-kit push --config=src/db/drizzle.config.ts --force
+      - name: Run Genuine PostgreSQL 16 + pgvector Migration, Rollback, Privilege & Locking Verification
+        env:
+          PG16_TEST_DATABASE_URL: postgresql://postgres:postgres_ci_password@localhost:5432/hippocampus_pg16_verify
+          PG16_APP_USER_PASSWORD: ci_app_user_ephemeral_pw_001
+        run: |
+          PGPASSWORD=postgres_ci_password psql -h localhost -U postgres -d postgres -c "DROP DATABASE IF EXISTS hippocampus_pg16_verify;"
+          PGPASSWORD=postgres_ci_password psql -h localhost -U postgres -d postgres -c "CREATE DATABASE hippocampus_pg16_verify;"
+          npm run test:pg16
+
+      - name: Apply Ordered Drizzle SQL Migrations (drizzle-kit migrate)
+        run: npx drizzle-kit migrate --config=src/db/drizzle.config.ts
+
+      - name: Build Production Frontend Bundle
+        run: npm run build
+
+      - name: Node 24 Production Startup Smoke Test (node server.ts)
+        env:
+          NODE_ENV: production
+          PORT: '3099'
+          APP_URL: https://ci.hippocampus.internal
+          ALLOWED_ORIGINS: https://ci.hippocampus.internal
+          CONNECTOR_TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+          GITHUB_ALLOWED_REPOS: org/ci-repo
+        run: |
+          node server.ts &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3099/api/health; then
+              echo ""
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "Production Node 24 server failed to answer /api/health"
+          exit 1
 
   playwright-e2e:
     name: Playwright E2E (Hardened Auth, RBAC & Webhook Boundaries)
@@ -119,20 +159,20 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 (>=24.12.0)
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install Dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-fund
 
       - name: Enable pgvector Extension
         run: |
           PGPASSWORD=postgres_ci_password psql -h localhost -U postgres -d hippocampus_ci -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
-      - name: Push Drizzle Schema to Test Database
-        run: npx drizzle-kit push --config=src/db/drizzle.config.ts --force
+      - name: Apply Ordered Drizzle SQL Migrations to Test Database
+        run: npx drizzle-kit migrate --config=src/db/drizzle.config.ts
 
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium

@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'crypto';
+import { sanitizeSlackChannelName } from './markdown-safety.ts';
 
 const FIVE_MINUTES_SEC = 5 * 60;
 
@@ -75,8 +76,9 @@ export function verifySlackRequest(
 }
 
 export function buildWelcomeMessage(channelName = '#eng-onboarding'): string {
+  const safeChannel = sanitizeSlackChannelName(channelName);
   return (
-    `Welcome to ${channelName}! I'm *Hippocampus*, your engineering onboarding mentor.\n\n` +
+    `Welcome to ${safeChannel}! I'm *Hippocampus*, your engineering onboarding mentor.\n\n` +
     `Here is what I can help you with right away:\n` +
     `• *Runbooks & Architecture* — Ask about SSO, local Mac dev setup, staging deployments, or pgvector schemas\n` +
     `• *API & Webhooks* — Query rate limits, HMAC verification, or key rotation policies\n` +

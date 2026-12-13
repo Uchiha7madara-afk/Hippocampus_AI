@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { auth } from '../lib/firebase.ts';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -32,14 +33,30 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
-    fetch('/api/telemetry/client-error', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: `[${this.props.scope || 'Workspace'}] ${error.message}`,
-        componentStack: errorInfo.componentStack,
-      }),
-    }).catch(() => {});
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      return;
+    }
+
+    void currentUser
+      .getIdToken()
+      .then((token) =>
+        fetch('/api/telemetry/client-error', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            message: `[${this.props.scope || 'Workspace'}] ${error.message}`.slice(
+              0,
+              500
+            ),
+            componentStack: errorInfo.componentStack?.slice(0, 1000),
+          }),
+        })
+      )
+      .catch(() => {});
   }
 
   handleReset = () => {
