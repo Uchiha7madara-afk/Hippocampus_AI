@@ -12,7 +12,11 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import {
+  auth,
+  googleAuthProvider,
+  googleWorkspaceAuthProvider,
+} from '../lib/firebase.ts';
 import { applyScopedGoogleAccessTokenHeader } from '../lib/google-scopes.ts';
 import type { RbacRole } from '../types/app.ts';
 
@@ -103,11 +107,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isSigningInFlow = true;
     try {
       const result = await signInWithPopup(auth, googleAuthProvider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (credential?.accessToken) {
-        cachedWorkspaceAccessToken = credential.accessToken;
-        setGoogleAccessToken(credential.accessToken);
-      }
+      // Basic Google Sign-In uses identity scopes only; Drive/Docs tokens are acquired incrementally via connectGoogleWorkspace.
+      cachedWorkspaceAccessToken = null;
+      setGoogleAccessToken(null);
       await syncVerifiedUser(result.user);
     } catch (err: unknown) {
       const msg =
@@ -124,7 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     isSigningInFlow = true;
     try {
-      const result = await signInWithPopup(auth, googleAuthProvider);
+      const result = await signInWithPopup(auth, googleWorkspaceAuthProvider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (!credential?.accessToken) {
         throw new Error(

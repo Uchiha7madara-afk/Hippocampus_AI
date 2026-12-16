@@ -9,6 +9,8 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
+export const googleWorkspaceAuthProvider = new GoogleAuthProvider();
+
 for (const scope of SCOPES) {
-  googleAuthProvider.addScope(scope);
+  googleWorkspaceAuthProvider.addScope(scope);
 }
