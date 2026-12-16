@@ -18,6 +18,23 @@ const EnvSchema = z.object({
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
   FIREBASE_PROJECT_ID: z.string().min(1).optional(),
   GEMINI_API_KEY: z.string().min(1).optional(),
+  GEMINI_CHAT_MODEL: z
+    .string()
+    .trim()
+    .min(3)
+    .max(80)
+    .regex(/^[A-Za-z0-9._-]+$/, 'GEMINI_CHAT_MODEL contains invalid characters')
+    .optional(),
+  GEMINI_EMBEDDING_MODEL: z
+    .string()
+    .trim()
+    .min(3)
+    .max(80)
+    .regex(
+      /^[A-Za-z0-9._-]+$/,
+      'GEMINI_EMBEDDING_MODEL contains invalid characters'
+    )
+    .optional(),
   DATABASE_URL: z.string().min(1).optional(),
   SQL_HOST: z.string().min(1).optional(),
   SQL_USER: z.string().min(1).optional(),
@@ -31,6 +48,7 @@ const EnvSchema = z.object({
   GITHUB_WEBHOOK_SECRET: z.string().min(16).optional(),
   GITHUB_ALLOWED_REPOS: z.string().optional(),
   SLACK_SIGNING_SECRET: z.string().min(8).optional(),
+  SLACK_BOT_TOKEN: z.string().min(10).optional(),
   UPSTASH_REDIS_REST_URL: z.string().url().optional(),
   UPSTASH_REDIS_REST_TOKEN: z.string().min(1).optional(),
   // Least-privilege default role for newly onboarded verified users ONLY (never unauthenticated)
@@ -113,8 +131,8 @@ function isValidAesKeyMaterial(raw?: string): boolean {
  * Refuses to boot in production when critical security prerequisites are missing or misconfigured:
  * - HIPPOCAMPUS_ALLOW_IN_MEMORY_FALLBACK=true
  * - Missing PostgreSQL configuration
- * - Missing/non-HTTPS APP_URL or empty CORS allowlist (ALLOWED_ORIGINS/APP_URL)
- * - Missing or weak CONNECTOR_TOKEN_ENCRYPTION_KEY
+ * - Invalid/non-HTTPS APP_URL (or missing APP_URL / empty CORS allowlist outside managed Cloud Run)
+ * - Weak/invalid CONNECTOR_TOKEN_ENCRYPTION_KEY (or missing key when GitHub OAuth is configured)
  * - Partially configured GitHub OAuth credentials
  */
 export function assertSafeProductionConfig(): void {
@@ -131,27 +149,68 @@ export function assertSafeProductionConfig(): void {
       'FATAL SECURITY MISCONFIGURATION: PostgreSQL configuration (DATABASE_URL or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME) is mandatory in production.'
     );
   }
-  if (!isValidHttpsUrl(process.env.APP_URL)) {
+
+  const isManagedCloudRun = Boolean(process.env.K_SERVICE?.trim());
+  const rawAppUrl = process.env.APP_URL?.trim();
+  const hasAppUrl = Boolean(rawAppUrl && !isPlaceholder(rawAppUrl));
+
+  if (hasAppUrl && !isValidHttpsUrl(rawAppUrl)) {
     throw new Error(
       'FATAL SECURITY MISCONFIGURATION: APP_URL must be set to a valid https:// origin in production.'
     );
   }
-  if (getAllowedOrigins({ NODE_ENV: 'production' }).length === 0) {
+  if (!hasAppUrl && !isManagedCloudRun) {
     throw new Error(
-      'FATAL SECURITY MISCONFIGURATION: ALLOWED_ORIGINS (or APP_URL) must define at least one explicit origin in production.'
+      'FATAL SECURITY MISCONFIGURATION: APP_URL must be set to a valid https:// origin in production.'
     );
   }
-  if (!isValidAesKeyMaterial(process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY)) {
-    throw new Error(
-      'FATAL SECURITY MISCONFIGURATION: CONNECTOR_TOKEN_ENCRYPTION_KEY (32-byte hex/base64 or >=32-char secret) is mandatory in production.'
-    );
+
+  const hasExplicitOrigins =
+    getAllowedOrigins({ NODE_ENV: 'production' }).length > 0;
+  if (!hasExplicitOrigins) {
+    if (!isManagedCloudRun) {
+      throw new Error(
+        'FATAL SECURITY MISCONFIGURATION: ALLOWED_ORIGINS (or APP_URL) must define at least one explicit origin in production.'
+      );
+    }
+    emitStructuredLog({
+      level: 'warn',
+      component: 'api',
+      event: 'env.app_url_unconfigured_cloud_run',
+      metadata: { service: process.env.K_SERVICE?.trim() || 'cloud-run' },
+      message:
+        'APP_URL and ALLOWED_ORIGINS are not configured on Cloud Run; OAuth routes remain fail-closed (503) and CORS restricts requests to exact HTTPS *.run.app same-origin.',
+    });
   }
+
   const hasGhId = !isPlaceholder(process.env.GITHUB_CLIENT_ID);
   const hasGhSecret = !isPlaceholder(process.env.GITHUB_CLIENT_SECRET);
   if (hasGhId !== hasGhSecret) {
     throw new Error(
       'FATAL SECURITY MISCONFIGURATION: GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must either both be configured or both be omitted in production.'
     );
+  }
+
+  const rawEncKey = process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY?.trim();
+  const hasEncKey = Boolean(rawEncKey && !isPlaceholder(rawEncKey));
+  if (hasEncKey && !isValidAesKeyMaterial(rawEncKey)) {
+    throw new Error(
+      'FATAL SECURITY MISCONFIGURATION: CONNECTOR_TOKEN_ENCRYPTION_KEY (32-byte hex/base64 or >=32-char secret) is mandatory in production.'
+    );
+  }
+  if (!hasEncKey) {
+    if (hasGhId && hasGhSecret) {
+      throw new Error(
+        'FATAL SECURITY MISCONFIGURATION: CONNECTOR_TOKEN_ENCRYPTION_KEY (32-byte hex/base64 or >=32-char secret) is mandatory in production when GitHub OAuth is configured.'
+      );
+    }
+    emitStructuredLog({
+      level: 'warn',
+      component: 'api',
+      event: 'env.connector_encryption_key_unconfigured',
+      message:
+        'CONNECTOR_TOKEN_ENCRYPTION_KEY is not configured in production; encrypted GitHub OAuth connector routes remain fail-closed (503) until configured.',
+    });
   }
 }
 
@@ -199,6 +258,12 @@ export function validateRuntimeEnv(): {
     GEMINI_API_KEY: isPlaceholder(process.env.GEMINI_API_KEY)
       ? undefined
       : process.env.GEMINI_API_KEY,
+    GEMINI_CHAT_MODEL: isPlaceholder(process.env.GEMINI_CHAT_MODEL)
+      ? undefined
+      : process.env.GEMINI_CHAT_MODEL?.trim(),
+    GEMINI_EMBEDDING_MODEL: isPlaceholder(process.env.GEMINI_EMBEDDING_MODEL)
+      ? undefined
+      : process.env.GEMINI_EMBEDDING_MODEL?.trim(),
     DATABASE_URL: isPlaceholder(process.env.DATABASE_URL)
       ? undefined
       : process.env.DATABASE_URL,
@@ -248,6 +313,9 @@ export function validateRuntimeEnv(): {
     SLACK_SIGNING_SECRET: isPlaceholder(process.env.SLACK_SIGNING_SECRET)
       ? undefined
       : process.env.SLACK_SIGNING_SECRET,
+    SLACK_BOT_TOKEN: isPlaceholder(process.env.SLACK_BOT_TOKEN)
+      ? undefined
+      : process.env.SLACK_BOT_TOKEN?.trim(),
     UPSTASH_REDIS_REST_URL: isPlaceholder(process.env.UPSTASH_REDIS_REST_URL)
       ? undefined
       : process.env.UPSTASH_REDIS_REST_URL,
@@ -273,6 +341,7 @@ export function validateRuntimeEnv(): {
     }
   }
 
+  const fallbackPort = Number.parseInt(process.env.PORT || '', 10);
   const parsed: ValidatedEnv = result.success
     ? result.data
     : {
@@ -282,7 +351,10 @@ export function validateRuntimeEnv(): {
             : process.env.NODE_ENV === 'test'
               ? 'test'
               : 'development',
-        PORT: 3000,
+        PORT:
+          Number.isInteger(fallbackPort) && fallbackPort > 0
+            ? fallbackPort
+            : 3000,
         TRUST_PROXY_HOPS: 0,
         DEFAULT_RBAC_ROLE: 'Engineer',
       };
@@ -417,6 +489,26 @@ export function getValidatedEnv(): ValidatedEnv {
     return validateRuntimeEnv().env;
   }
   return parsedEnvCache;
+}
+
+export const DEFAULT_GEMINI_CHAT_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_GEMINI_EMBEDDING_MODEL = 'gemini-embedding-2';
+const SAFE_MODEL_ID_REGEX = /^[A-Za-z0-9._-]{3,80}$/;
+
+export function getGeminiChatModel(): string {
+  const raw = process.env.GEMINI_CHAT_MODEL?.trim();
+  if (!raw || isPlaceholder(raw) || !SAFE_MODEL_ID_REGEX.test(raw)) {
+    return DEFAULT_GEMINI_CHAT_MODEL;
+  }
+  return raw;
+}
+
+export function getGeminiEmbeddingModel(): string {
+  const raw = process.env.GEMINI_EMBEDDING_MODEL?.trim();
+  if (!raw || isPlaceholder(raw) || !SAFE_MODEL_ID_REGEX.test(raw)) {
+    return DEFAULT_GEMINI_EMBEDDING_MODEL;
+  }
+  return raw;
 }
 
 /**

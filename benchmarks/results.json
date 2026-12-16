@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-28T15:55:04.814Z",
+  "generatedAt": "2026-12-16T22:27:55.847Z",
   "benchmarkMetadata": {
     "corpusDocuments": 52,
     "totalQueries": 50,
@@ -27,8 +27,8 @@
       "mrrAt5": 0.831,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 26.59,
-      "p95RetrievalLatencyMs": 37.43,
+      "p50RetrievalLatencyMs": 24.8,
+      "p95RetrievalLatencyMs": 31.94,
       "e2eSynthesisLatencySec": 1.22
     },
     {
@@ -42,8 +42,8 @@
       "mrrAt5": 0.665,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 26.55,
-      "p95RetrievalLatencyMs": 33.06,
+      "p50RetrievalLatencyMs": 25.33,
+      "p95RetrievalLatencyMs": 30.9,
       "e2eSynthesisLatencySec": 1.22
     },
     {
@@ -57,8 +57,8 @@
       "mrrAt5": 0.85,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 31.59,
-      "p95RetrievalLatencyMs": 38.03,
+      "p50RetrievalLatencyMs": 29.82,
+      "p95RetrievalLatencyMs": 36.06,
       "e2eSynthesisLatencySec": 1.23
     },
     {
@@ -72,8 +72,8 @@
       "mrrAt5": 0.917,
       "oodHallucinationRate": 0,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 35.25,
-      "p95RetrievalLatencyMs": 49.18,
+      "p50RetrievalLatencyMs": 30.81,
+      "p95RetrievalLatencyMs": 39.93,
       "e2eSynthesisLatencySec": 1.1
     }
   ],
@@ -89,8 +89,8 @@
       "mrrAt5": 0.871,
       "oodHallucinationRate": 0,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 38.77,
-      "p95RetrievalLatencyMs": 46.42,
+      "p50RetrievalLatencyMs": 39.31,
+      "p95RetrievalLatencyMs": 47.34,
       "e2eSynthesisLatencySec": 0.97
     },
     {
@@ -104,8 +104,8 @@
       "mrrAt5": 0.917,
       "oodHallucinationRate": 0,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 31.62,
-      "p95RetrievalLatencyMs": 36.02,
+      "p50RetrievalLatencyMs": 30.27,
+      "p95RetrievalLatencyMs": 33.58,
       "e2eSynthesisLatencySec": 1.09
     },
     {
@@ -119,8 +119,8 @@
       "mrrAt5": 0.925,
       "oodHallucinationRate": 0,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 30.05,
-      "p95RetrievalLatencyMs": 36.7,
+      "p50RetrievalLatencyMs": 29.26,
+      "p95RetrievalLatencyMs": 34.63,
       "e2eSynthesisLatencySec": 1.28
     }
   ],
@@ -136,8 +136,8 @@
       "mrrAt5": 0.744,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 32.69,
-      "p95RetrievalLatencyMs": 40.77,
+      "p50RetrievalLatencyMs": 28.02,
+      "p95RetrievalLatencyMs": 36.69,
       "e2eSynthesisLatencySec": 1.12
     },
     {
@@ -151,8 +151,8 @@
       "mrrAt5": 0.6,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 32.86,
-      "p95RetrievalLatencyMs": 38.31,
+      "p50RetrievalLatencyMs": 32.3,
+      "p95RetrievalLatencyMs": 38.83,
       "e2eSynthesisLatencySec": 1.12
     },
     {
@@ -166,8 +166,8 @@
       "mrrAt5": 0.77,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 38.38,
-      "p95RetrievalLatencyMs": 43.53,
+      "p50RetrievalLatencyMs": 38.36,
+      "p95RetrievalLatencyMs": 45.15,
       "e2eSynthesisLatencySec": 1.13
     },
     {
@@ -181,8 +181,8 @@
       "mrrAt5": 0.871,
       "oodHallucinationRate": 0,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 38.77,
-      "p95RetrievalLatencyMs": 46.42,
+      "p50RetrievalLatencyMs": 39.31,
+      "p95RetrievalLatencyMs": 47.34,
       "e2eSynthesisLatencySec": 0.97
     },
     {
@@ -196,8 +196,8 @@
       "mrrAt5": 0.831,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 22.04,
-      "p95RetrievalLatencyMs": 26.08,
+      "p50RetrievalLatencyMs": 21.83,
+      "p95RetrievalLatencyMs": 27.02,
       "e2eSynthesisLatencySec": 1.22
     },
     {
@@ -211,8 +211,8 @@
       "mrrAt5": 0.665,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 25.66,
-      "p95RetrievalLatencyMs": 30.05,
+      "p50RetrievalLatencyMs": 25.25,
+      "p95RetrievalLatencyMs": 32.98,
       "e2eSynthesisLatencySec": 1.22
     },
     {
@@ -226,8 +226,8 @@
       "mrrAt5": 0.85,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 30.56,
-      "p95RetrievalLatencyMs": 35.09,
+      "p50RetrievalLatencyMs": 30.39,
+      "p95RetrievalLatencyMs": 36.09,
       "e2eSynthesisLatencySec": 1.23
     },
     {
@@ -241,8 +241,8 @@
       "mrrAt5": 0.917,
       "oodHallucinationRate": 0,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 31.62,
-      "p95RetrievalLatencyMs": 36.02,
+      "p50RetrievalLatencyMs": 30.27,
+      "p95RetrievalLatencyMs": 33.58,
       "e2eSynthesisLatencySec": 1.09
     },
     {
@@ -256,8 +256,8 @@
       "mrrAt5": 0.842,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 21.71,
-      "p95RetrievalLatencyMs": 25.37,
+      "p50RetrievalLatencyMs": 21.58,
+      "p95RetrievalLatencyMs": 24.51,
       "e2eSynthesisLatencySec": 1.43
     },
     {
@@ -271,8 +271,8 @@
       "mrrAt5": 0.69,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 25.45,
-      "p95RetrievalLatencyMs": 29.5,
+      "p50RetrievalLatencyMs": 24.67,
+      "p95RetrievalLatencyMs": 28.57,
       "e2eSynthesisLatencySec": 1.44
     },
     {
@@ -286,8 +286,8 @@
       "mrrAt5": 0.85,
       "oodHallucinationRate": 100,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 30.86,
-      "p95RetrievalLatencyMs": 36.85,
+      "p50RetrievalLatencyMs": 28.85,
+      "p95RetrievalLatencyMs": 33.21,
       "e2eSynthesisLatencySec": 1.44
     },
     {
@@ -301,8 +301,8 @@
       "mrrAt5": 0.925,
       "oodHallucinationRate": 0,
       "rbacLeakageRate": 0,
-      "p50RetrievalLatencyMs": 30.05,
-      "p95RetrievalLatencyMs": 36.7,
+      "p50RetrievalLatencyMs": 29.26,
+      "p95RetrievalLatencyMs": 34.63,
       "e2eSynthesisLatencySec": 1.28
     }
   ],

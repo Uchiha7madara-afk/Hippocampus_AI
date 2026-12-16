@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { createApp } from '../src/app-server.ts';
@@ -10,6 +11,10 @@ import {
 } from '../src/db/queries.ts';
 import {
   assertSafeProductionConfig,
+  DEFAULT_GEMINI_CHAT_MODEL,
+  DEFAULT_GEMINI_EMBEDDING_MODEL,
+  getGeminiChatModel,
+  getGeminiEmbeddingModel,
   resetEnvCacheForTesting,
 } from '../src/lib/env.ts';
 import {
@@ -37,7 +42,11 @@ import {
   pruneExpiredMemoryBucketsForTesting,
   resetRateLimitBuckets,
 } from '../src/lib/resilience.ts';
-import { buildWelcomeMessage } from '../src/lib/slack.ts';
+import {
+  buildWelcomeMessage,
+  formatSlackMrkdwn,
+  postSlackReply,
+} from '../src/lib/slack.ts';
 import type { VerifiedFirebaseIdentity } from '../src/middleware/auth.ts';
 
 function signGithubPayload(rawBody: string, secret: string): string {
@@ -1646,11 +1655,12 @@ describe('Mission 001 — Enterprise Security Hardening Adversarial Suite', () =
       assert.equal(crossUid.status, 403);
     });
 
-    it('AUD-003 & NEW-009: assertSafeProductionConfig fails fast on missing DB, in-memory fallback, missing/non-HTTPS APP_URL, missing encryption key, or partial GitHub OAuth credentials', () => {
+    it('AUD-003 & NEW-009: assertSafeProductionConfig fails fast on missing DB, in-memory fallback, invalid APP_URL, weak/missing encryption key with OAuth, or partial GitHub OAuth while allowing managed Cloud Run boot without optional OAuth secrets', async () => {
       const savedEnv = { ...process.env };
 
       try {
         process.env.NODE_ENV = 'production';
+        delete process.env.K_SERVICE;
         process.env.DATABASE_URL = 'postgresql://user:pass@10.0.0.5:5432/db';
         process.env.APP_URL = 'https://hippocampus.prod.example';
         process.env.ALLOWED_ORIGINS = 'https://hippocampus.prod.example';
@@ -1676,23 +1686,42 @@ describe('Mission 001 — Enterprise Security Hardening Adversarial Suite', () =
         );
         process.env.DATABASE_URL = 'postgresql://user:pass@10.0.0.5:5432/db';
 
-        // 3. Missing or non-HTTPS APP_URL forbidden
+        // 3. Missing or non-HTTPS APP_URL forbidden outside managed Cloud Run
         process.env.APP_URL = 'http://insecure.prod.example';
+        assert.throws(
+          () => assertSafeProductionConfig(),
+          /APP_URL must be set to a valid https:\/\//
+        );
+        delete process.env.APP_URL;
         assert.throws(
           () => assertSafeProductionConfig(),
           /APP_URL must be set to a valid https:\/\//
         );
         process.env.APP_URL = 'https://hippocampus.prod.example';
 
-        // 4. Missing CONNECTOR_TOKEN_ENCRYPTION_KEY forbidden
-        delete process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY;
+        // 4. Weak CONNECTOR_TOKEN_ENCRYPTION_KEY always forbidden
+        process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY = 'too-short';
         assert.throws(
           () => assertSafeProductionConfig(),
           /CONNECTOR_TOKEN_ENCRYPTION_KEY .* is mandatory in production/
         );
+
+        // 5. Missing CONNECTOR_TOKEN_ENCRYPTION_KEY forbidden when GitHub OAuth is configured
+        delete process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY;
+        process.env.GITHUB_CLIENT_ID = 'gh_client_id';
+        process.env.GITHUB_CLIENT_SECRET = 'gh_client_secret';
+        assert.throws(
+          () => assertSafeProductionConfig(),
+          /CONNECTOR_TOKEN_ENCRYPTION_KEY .* is mandatory in production when GitHub OAuth is configured/
+        );
+        delete process.env.GITHUB_CLIENT_ID;
+        delete process.env.GITHUB_CLIENT_SECRET;
+
+        // 6. Missing CONNECTOR_TOKEN_ENCRYPTION_KEY allowed at boot when GitHub OAuth is unconfigured (routes stay fail-closed)
+        assert.doesNotThrow(() => assertSafeProductionConfig());
         process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY = 'f'.repeat(64);
 
-        // 5. Partial GitHub OAuth credentials forbidden
+        // 7. Partial GitHub OAuth credentials forbidden
         process.env.GITHUB_CLIENT_ID = 'only_client_id';
         assert.throws(
           () => assertSafeProductionConfig(),
@@ -1700,8 +1729,81 @@ describe('Mission 001 — Enterprise Security Hardening Adversarial Suite', () =
         );
         delete process.env.GITHUB_CLIENT_ID;
 
-        // 6. Complete valid production config passes cleanly
+        // 8. Complete valid production config passes cleanly
         assert.doesNotThrow(() => assertSafeProductionConfig());
+
+        // 9. Managed Cloud Run (K_SERVICE + SQL_*) boots without optional APP_URL / CONNECTOR_TOKEN_ENCRYPTION_KEY,
+        // allows exact HTTPS *.run.app same-origin CORS, and still rejects spoofed hosts / cross-origin requests.
+        process.env.K_SERVICE = 'hippocampus-cloud-run';
+        delete process.env.APP_URL;
+        delete process.env.ALLOWED_ORIGINS;
+        delete process.env.CONNECTOR_TOKEN_ENCRYPTION_KEY;
+        assert.doesNotThrow(() => assertSafeProductionConfig());
+
+        const cloudRunApp = createApp({
+          authOptions: { verifyIdToken: mockVerifyIdToken },
+        });
+        const cloudRunServer = cloudRunApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise<void>((resolve) =>
+            cloudRunServer.once('listening', resolve)
+          );
+          const addr = cloudRunServer.address() as AddressInfo;
+
+          const sendCorsProbe = (host: string, origin: string) =>
+            new Promise<{ status: number; allowOrigin?: string }>(
+              (resolve, reject) => {
+                const req = http.request(
+                  {
+                    hostname: '127.0.0.1',
+                    port: addr.port,
+                    path: '/api/health',
+                    method: 'GET',
+                    headers: { Host: host, Origin: origin },
+                  },
+                  (res) => {
+                    res.resume();
+                    res.once('end', () => {
+                      const allowOrigin = res.headers['access-control-allow-origin'];
+                      resolve({
+                        status: res.statusCode ?? 0,
+                        allowOrigin:
+                          typeof allowOrigin === 'string'
+                            ? allowOrigin
+                            : undefined,
+                      });
+                    });
+                  }
+                );
+                req.once('error', reject);
+                req.end();
+              }
+            );
+
+          const sameOriginOk = await sendCorsProbe(
+            'hippocampus-svc-1234.asia-south1.run.app',
+            'https://hippocampus-svc-1234.asia-south1.run.app'
+          );
+          assert.equal(sameOriginOk.status, 200);
+          assert.equal(
+            sameOriginOk.allowOrigin,
+            'https://hippocampus-svc-1234.asia-south1.run.app'
+          );
+
+          const crossOriginRunAppBlocked = await sendCorsProbe(
+            'hippocampus-svc-1234.asia-south1.run.app',
+            'https://attacker-svc.asia-south1.run.app'
+          );
+          assert.equal(crossOriginRunAppBlocked.status, 403);
+
+          const spoofedNonRunAppBlocked = await sendCorsProbe(
+            'evil.attacker.example',
+            'https://evil.attacker.example'
+          );
+          assert.equal(spoofedNonRunAppBlocked.status, 403);
+        } finally {
+          await new Promise<void>((resolve) => cloudRunServer.close(() => resolve()));
+        }
       } finally {
         process.env = savedEnv;
       }
@@ -1978,6 +2080,253 @@ describe('Mission 001 — Enterprise Security Hardening Adversarial Suite', () =
       assert.ok(!welcome.includes('https://evil.test'));
       assert.ok(welcome.includes('Welcome to'));
       assert.ok(welcome.includes('Hippocampus'));
+    });
+
+    it('Task 3 & 4: resolves configurable Gemini models and delivers in-thread Slack replies while suppressing bot loops', async () => {
+      const prevEnv = { ...process.env };
+      try {
+        delete process.env.GEMINI_CHAT_MODEL;
+        delete process.env.GEMINI_EMBEDDING_MODEL;
+        assert.equal(getGeminiChatModel(), DEFAULT_GEMINI_CHAT_MODEL);
+        assert.equal(getGeminiEmbeddingModel(), DEFAULT_GEMINI_EMBEDDING_MODEL);
+
+        process.env.GEMINI_CHAT_MODEL = 'gemini-4-hydrogen';
+        process.env.GEMINI_EMBEDDING_MODEL = 'gemini-embedding-2';
+        assert.equal(getGeminiChatModel(), 'gemini-4-hydrogen');
+        assert.equal(getGeminiEmbeddingModel(), 'gemini-embedding-2');
+
+        process.env.GEMINI_CHAT_MODEL = 'invalid model with spaces!';
+        assert.equal(getGeminiChatModel(), DEFAULT_GEMINI_CHAT_MODEL);
+
+        // 1. formatSlackMrkdwn converts headings/bold/links while keeping code blocks & citations intact
+        const mdInput =
+          '### Runbook Answer\nUse **PgBouncer** (`pool_mode=transaction`) per [Runbook](https://docs.example.test/pgbouncer) [Source: Cloud Run DB Guide].\n```ts\nconst x = "**untouched**";\n```';
+        const formatted = formatSlackMrkdwn(mdInput);
+        assert.ok(formatted.includes('*Runbook Answer*'));
+        assert.ok(formatted.includes('*PgBouncer*'));
+        assert.ok(formatted.includes('<https://docs.example.test/pgbouncer|Runbook>'));
+        assert.ok(formatted.includes('[Source: Cloud Run DB Guide]'));
+        assert.ok(formatted.includes('const x = "**untouched**";'));
+
+        // 2. postSlackReply validates URL, uses Bearer auth + redirect:'error', handles { ok:false } gracefully without token leaks
+        const capturedRequests: Array<{
+          url: string;
+          auth: string | null;
+          redirect: string | undefined;
+          body: Record<string, unknown>;
+        }> = [];
+        const fakeBotToken = ['xoxb', 'test', 'secret', '999'].join('-');
+
+        const okResult = await postSlackReply({
+          channel: 'C01TEST',
+          text: '**Hello** [Docs](https://docs.example.test)',
+          threadTs: '1700000000.000100',
+          botToken: fakeBotToken,
+          requestId: 'req-slack-ok',
+          fetcher: (async (url: unknown, init?: RequestInit) => {
+            const headers = (init?.headers || {}) as Record<string, string>;
+            capturedRequests.push({
+              url: String(url),
+              auth: headers.Authorization ?? null,
+              redirect: init?.redirect,
+              body: JSON.parse(String(init?.body || '{}')) as Record<
+                string,
+                unknown
+              >,
+            });
+            return new Response(
+              JSON.stringify({ ok: true, ts: '1700000001.000200' }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }) as typeof fetch,
+        });
+
+        assert.equal(okResult.ok, true);
+        assert.equal(okResult.ts, '1700000001.000200');
+        assert.equal(capturedRequests.length, 1);
+        assert.equal(
+          capturedRequests[0].url,
+          'https://slack.com/api/chat.postMessage'
+        );
+        assert.equal(capturedRequests[0].auth, `Bearer ${fakeBotToken}`);
+        assert.equal(capturedRequests[0].redirect, 'error');
+        assert.equal(capturedRequests[0].body.channel, 'C01TEST');
+        assert.equal(capturedRequests[0].body.thread_ts, '1700000000.000100');
+        assert.equal(
+          capturedRequests[0].body.text,
+          '*Hello* <https://docs.example.test|Docs>'
+        );
+
+        const failResult = await postSlackReply({
+          channel: 'C01BAD',
+          text: 'Test failure path',
+          botToken: fakeBotToken,
+          requestId: 'req-slack-fail',
+          fetcher: (async () =>
+            new Response(
+              JSON.stringify({
+                ok: false,
+                error: `channel_not_found_${fakeBotToken}`,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )) as typeof fetch,
+        });
+        assert.equal(failResult.ok, false);
+        assert.ok(failResult.error?.includes('channel_not_found'));
+        const serializedSlackLogs = JSON.stringify(
+          getObservabilityMetrics().recentLogs
+        );
+        assert.ok(!serializedSlackLogs.includes(fakeBotToken));
+
+        // 3. End-to-end POST /api/slack/events with signed HMAC + injected slackFetcher
+        const signingSecret = 'slack-test-signing-secret-001';
+        process.env.SLACK_SIGNING_SECRET = signingSecret;
+        process.env.SLACK_BOT_TOKEN = fakeBotToken;
+        await resetSecurityFallbackStoresForTesting();
+
+        const outboundCalls: Array<Record<string, unknown>> = [];
+        const slackApp = createApp({
+          authOptions: {
+            verifyIdToken: async (token: string) =>
+              VALID_TOKENS[token] ?? null,
+          },
+          slackFetcher: (async (_url: unknown, init?: RequestInit) => {
+            outboundCalls.push(
+              JSON.parse(String(init?.body || '{}')) as Record<string, unknown>
+            );
+            return new Response(
+              JSON.stringify({ ok: true, ts: '1700000002.000300' }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }) as typeof fetch,
+        });
+
+        const slackSrv = http.createServer(slackApp);
+        await new Promise<void>((resolve) =>
+          slackSrv.listen(0, '127.0.0.1', resolve)
+        );
+        const { port: slackPort } = slackSrv.address() as AddressInfo;
+        const slackEndpoint = `http://127.0.0.1:${slackPort}/api/slack/events`;
+
+        try {
+          const postSignedSlack = async (payloadObj: Record<string, unknown>) => {
+            const raw = JSON.stringify(payloadObj);
+            const ts = String(Math.floor(Date.now() / 1000));
+            const sig = signSlackPayload(raw, ts, signingSecret);
+            return fetch(slackEndpoint, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-slack-request-timestamp': ts,
+                'x-slack-signature': sig,
+              },
+              body: raw,
+            });
+          };
+
+          // Invalid signature still rejected with 401
+          const badRes = await fetch(slackEndpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-slack-request-timestamp': String(Math.floor(Date.now() / 1000)),
+              'x-slack-signature': 'v0=' + '0'.repeat(64),
+            },
+            body: JSON.stringify({ type: 'url_verification', challenge: 'abc' }),
+          });
+          assert.equal(badRes.status, 401);
+
+          // Valid app_mention delivers in-thread reply
+          const mentionRes = await postSignedSlack({
+            type: 'event_callback',
+            event_id: 'EvMentionLive001',
+            event: {
+              type: 'app_mention',
+              user: 'U123ENG',
+              text: '<@U00BOT> ',
+              channel: 'C01LIVE',
+              ts: '1700000100.000100',
+            },
+          });
+          assert.equal(mentionRes.status, 200);
+
+          // Valid member_joined_channel delivers welcome message
+          const joinRes = await postSignedSlack({
+            type: 'event_callback',
+            event_id: 'EvJoinLive001',
+            event: {
+              type: 'member_joined_channel',
+              user: 'U123NEW',
+              channel: 'C01LIVE',
+              ts: '1700000101.000100',
+            },
+          });
+          assert.equal(joinRes.status, 200);
+
+          // Duplicate event_id suppressed
+          const dupRes = await postSignedSlack({
+            type: 'event_callback',
+            event_id: 'EvMentionLive001',
+            event: {
+              type: 'app_mention',
+              user: 'U123ENG',
+              text: '<@U00BOT> ',
+              channel: 'C01LIVE',
+              ts: '1700000100.000100',
+            },
+          });
+          assert.equal(dupRes.status, 200);
+          const dupJson = (await dupRes.json()) as { status?: string };
+          assert.equal(dupJson.status, 'duplicate_retry_suppressed');
+
+          // Bot-originated event is ignored cleanly (no outbound reply loop)
+          const botRes = await postSignedSlack({
+            type: 'event_callback',
+            event_id: 'EvBotLoop001',
+            event: {
+              type: 'app_mention',
+              user: 'U00BOT',
+              bot_id: 'B00SELF',
+              text: '<@U00BOT> loop check',
+              channel: 'C01LIVE',
+              ts: '1700000102.000100',
+            },
+          });
+          assert.equal(botRes.status, 200);
+
+          // Wait briefly for setImmediate async worker completion
+          for (let i = 0; i < 30 && outboundCalls.length < 2; i += 1) {
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          await new Promise((r) => setTimeout(r, 75));
+
+          assert.equal(
+            outboundCalls.length,
+            2,
+            `Expected exactly 2 outbound Slack replies (mention + join), got ${outboundCalls.length}`
+          );
+          const mentionReply = outboundCalls.find(
+            (c) => c.thread_ts === '1700000100.000100'
+          );
+          assert.ok(mentionReply, 'Expected in-thread reply with thread_ts');
+          assert.equal(mentionReply.channel, 'C01LIVE');
+
+          const joinReply = outboundCalls.find((c) =>
+            String(c.text || '').includes('Welcome to')
+          );
+          assert.ok(joinReply, 'Expected onboarding welcome message delivery');
+          assert.ok(
+            getObservabilityMetrics().recentLogs.some(
+              (l) => l.event === 'slack.bot_message_ignored'
+            ),
+            'Expected slack.bot_message_ignored structured log for bot loop prevention'
+          );
+        } finally {
+          await new Promise<void>((resolve) => slackSrv.close(() => resolve()));
+        }
+      } finally {
+        process.env = prevEnv;
+      }
     });
   });
 });

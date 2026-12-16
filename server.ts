@@ -12,7 +12,9 @@ dotenv.config();
 
 const { env } = validateRuntimeEnv();
 assertSafeProductionConfig();
-const PORT = env.PORT || 3000;
+const rawPort = Number.parseInt(process.env.PORT || '', 10);
+const PORT =
+  Number.isInteger(rawPort) && rawPort > 0 ? rawPort : env.PORT || 3000;
 const app = createApp();
 
 async function startServer() {
@@ -42,4 +44,18 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((error: unknown) => {
+  emitStructuredLog({
+    level: 'error',
+    component: 'api',
+    event: 'server.startup_failed',
+    metadata: {
+      errorType: error instanceof Error ? error.name : typeof error,
+    },
+    message:
+      error instanceof Error
+        ? error.message
+        : 'Server failed to start with an unknown error.',
+  });
+  process.exit(1);
+});

@@ -20,6 +20,7 @@ import {
   formatUntrustedExcerptForMarkdown,
   sanitizeGeneratedMarkdown,
 } from './markdown-safety.ts';
+import { getGeminiChatModel, getGeminiEmbeddingModel } from './env.ts';
 
 export { ENTERPRISE_TOOL_DECLARATIONS, getActiveToolDeclarations };
 export type { PendingToolConfirmation, ToolActorContext };
@@ -45,8 +46,7 @@ const getAiClient = () => {
   });
 };
 
-const EMBEDDING_MODEL = 'gemini-embedding-2';
-const CHAT_MODEL = 'gemini-3.8-flash';
+// Runtime model selection governed by validated env vars (GEMINI_EMBEDDING_MODEL, GEMINI_CHAT_MODEL)
 
 const SYSTEM_PROMPT = `You are Hippocampus, the enterprise engineering onboarding mentor and agentic knowledge assistant.
 
@@ -454,12 +454,13 @@ export async function generateEmbedding(text: string): Promise<number[]> {
     throw new Error('Cannot generate embedding for empty text.');
   }
 
+  const embeddingModel = getGeminiEmbeddingModel();
   const start = Date.now();
   const ai = getAiClient();
   if (ai) {
     try {
       const response = await ai.models.embedContent({
-        model: EMBEDDING_MODEL,
+        model: embeddingModel,
         contents: [cleaned],
       });
       const values = response.embeddings?.[0]?.values;
@@ -470,11 +471,11 @@ export async function generateEmbedding(text: string): Promise<number[]> {
           event: 'gemini.embed_content',
           latencyMs: Date.now() - start,
           metadata: {
-            model: EMBEDDING_MODEL,
+            model: embeddingModel,
             dimensions: 128,
             charLength: cleaned.length,
           },
-          message: `Embedded ${cleaned.length} chars via ${EMBEDDING_MODEL} (${Date.now() - start}ms)`,
+          message: `Embedded ${cleaned.length} chars via ${embeddingModel} (${Date.now() - start}ms)`,
         });
         return values.slice(0, 128);
       }
@@ -484,6 +485,7 @@ export async function generateEmbedding(text: string): Promise<number[]> {
         component: 'gemini',
         event: 'gemini.embed_fallback',
         latencyMs: Date.now() - start,
+        metadata: { model: embeddingModel },
         message: `Embedding fallback activated: ${error instanceof Error ? error.message : 'API error'}`,
       });
     }
@@ -598,6 +600,7 @@ export async function synthesizeRagAnswer(
     )
   );
 
+  const chatModel = getGeminiChatModel();
   const start = Date.now();
   const ai =
     options && 'aiClient' in options ? options.aiClient : getAiClient();
@@ -605,7 +608,7 @@ export async function synthesizeRagAnswer(
     try {
       const activeDeclarations = getActiveToolDeclarations();
       const response1 = await ai.models.generateContent({
-        model: CHAT_MODEL,
+        model: chatModel,
         contents: [{ role: 'user', parts: initialUserParts }],
         config: {
           systemInstruction: promptPayload.systemInstruction,
@@ -704,7 +707,7 @@ export async function synthesizeRagAnswer(
         if (previousContent && functionResponseParts.length > 0) {
           // Target E: Omit tools on 2nd synthesis turn to guarantee single-round bounded tool execution
           finalResponse = await ai.models.generateContent({
-            model: CHAT_MODEL,
+            model: chatModel,
             contents: [
               { role: 'user', parts: initialUserParts },
               previousContent,
@@ -747,8 +750,8 @@ export async function synthesizeRagAnswer(
           totalTokens,
           model:
             executedTools.length > 0
-              ? `${CHAT_MODEL} + FunctionCalling`
-              : CHAT_MODEL,
+              ? `${chatModel} + FunctionCalling`
+              : chatModel,
           latencyMs: Date.now() - start,
           requestId,
         });
@@ -841,8 +844,8 @@ export async function synthesizeRagAnswer(
     totalTokens,
     model:
       executedTools.length > 0
-        ? `${CHAT_MODEL} (agentic-local)`
-        : `${CHAT_MODEL} (grounded-local)`,
+        ? `${chatModel} (agentic-local)`
+        : `${chatModel} (grounded-local)`,
     latencyMs: Date.now() - start,
     requestId,
   });

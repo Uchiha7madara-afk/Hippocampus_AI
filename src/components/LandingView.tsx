@@ -20,75 +20,78 @@ const BENTO_WORKFLOW_IMAGE =
 const BENTO_VECTOR_IMAGE =
   '/src/assets/images/bento_vector_indexing_1794320768741.jpg';
 
-const CASE_STUDIES = [
+const EMPIRICAL_METRICS = [
   {
-    metric: '-68% Senior Engineer Interruptions in 30 Days',
-    context: 'Measured across 140 engineers in #eng-onboarding & #platform-ops',
-    quote:
-      'Before Hippocampus, our staff engineers spent 6 hours a week pasting the same SSO, local Docker, and staging deploy links into Slack. Now new hires get verified, source-cited answers in 1.1 seconds.',
-    author: 'Elena Rostova',
-    role: 'VP of Platform Engineering, Meridian Cloud',
+    value: '100.0%',
+    label: 'Exact-Match & Conceptual Recall@5',
+    detail:
+      '52-doc enterprise corpus · 50 ground-truth queries (512/100 canonical)',
   },
   {
-    metric: '1.4 Days Faster Time to First Merged PR',
-    context: 'Down from 4.8 days median onboarding ramp time across 3 cohorts',
-    quote:
-      'Because Hippocampus chunks our actual Markdown runbooks and cites the exact document section in every Slack reply, junior engineers trust the answers and never get blocked waiting on time zones.',
-    author: 'Marcus Vance',
-    role: 'Head of Developer Experience, Kinetix Data',
+    value: '0.917',
+    label: 'MRR@5 (+37.9% vs. Dense-Only)',
+    detail:
+      'Weighted RRF (α = 0.65, k = 60) vs. 0.665 pure dense retrieval MRR@5',
   },
   {
-    metric: '96.4% Citation Accuracy Across 12,400+ Queries',
-    context: 'Zero hallucinated URLs with strict citation guardrails active',
-    quote:
-      'When documentation is missing, Hippocampus tells us directly instead of guessing. Our Query Telemetry log became our roadmap for which internal docs to write next.',
-    author: 'Priya Nair',
-    role: 'Principal Infrastructure Architect, Veloce Financial',
+    value: '0.0%',
+    label: 'OOD Hallucination Rate',
+    detail:
+      'Reduced from 100.0% uncalibrated false positives via τ_conf = 0.26 gate',
+  },
+  {
+    value: '0.0%',
+    label: 'Cross-Role RBAC Leakage Rate',
+    detail:
+      'Pre-retrieval candidate gating across Engineer < Manager < Admin tiers',
+  },
+  {
+    value: '~31.6–38.4 ms',
+    label: 'Retrieval Latency (~1.10 s E2E)',
+    detail:
+      '56 indexed chunks at 512/100 across 600 grid runs via npm run benchmark',
   },
 ];
 
 const PRICING_PLANS = [
   {
-    audience: 'For early-stage engineering teams',
+    audience: 'Seed-stage engineering teams',
     name: 'Starter',
-    monthlyPrice: '$0',
-    annualPrice: '$0',
-    cadence: 'forever for up to 15 engineers',
+    price: '₹4,999',
+    cadence: '/ month · up to 25 seats',
     limits: [
-      'Up to 50 indexed Markdown & TXT runbooks',
-      '2,500 RAG vector queries per month',
-      '1 Slack channel integration (#eng-onboarding)',
-      '7-day query telemetry retention',
+      'Hybrid RRF Q&A + τ=0.26 OOD abstention gate',
+      'GitHub & Google Drive/Docs connectors',
+      'Source-cited answers + safe fallbacks',
+      'Standard Day 1–30 onboarding tracks',
     ],
-    cta: 'Start Free Workspace',
+    cta: 'Start Pilot Workspace',
     featured: false,
   },
   {
-    audience: 'For scaling product organizations',
-    name: 'Growth Pro',
-    monthlyPrice: '$79',
-    annualPrice: '$64',
-    cadence: 'per month · up to 150 engineers',
+    audience: 'Scaling SaaS teams · Core Tier',
+    name: 'Growth',
+    price: '₹14,999',
+    cadence: '/ month · up to 100 seats',
     limits: [
-      'Unlimited indexed documents, URLs & Slack threads',
-      '250,000 Gemini RAG queries per month (600 RPM)',
-      'Unlimited Slack channels + proactive new-hire greetings',
-      '90-day query telemetry & confidence analytics',
+      'Everything in Starter',
+      'Full 3-tier Pre-Retrieval RBAC enforcement',
+      'Slack Bot delivery + role-specific paths',
+      'Manager cohort analytics & Pino telemetry',
     ],
-    cta: 'Launch Pro Console',
+    cta: 'Launch Growth Console',
     featured: true,
   },
   {
-    audience: 'For multi-workspace enterprises',
+    audience: 'Mid-market & compliance',
     name: 'Enterprise',
-    monthlyPrice: '$290',
-    annualPrice: '$240',
-    cadence: 'per month · unlimited seats & SSO',
+    price: 'Custom',
+    cadence: '/ Annual · 100+ seats',
     limits: [
-      'Dedicated PostgreSQL pgvector HNSW partition',
-      'SAML 2.0 / Okta SSO & role-based access control',
-      'Custom chunking overlap & strict citation SLAs',
-      'Unlimited audit log retention & SOC 2 Type II report',
+      'Dedicated tenant & pgvector isolation',
+      'Multi-workspace & custom SSO governance',
+      'Audited break-glass & immutable audit log export',
+      'Dedicated onboarding & SLA support',
     ],
     cta: 'Open Enterprise Console',
     featured: false,
@@ -98,19 +101,19 @@ const PRICING_PLANS = [
 const FAQS = [
   {
     q: 'How does Hippocampus prevent hallucinated answers?',
-    a: 'Every query runs semantic cosine similarity against your indexed document chunks in PostgreSQL. The Gemini synthesis prompt enforces a strict citation guardrail: it answers exclusively from retrieved chunks and appends [Source: Document Title]. If similarity falls below threshold, it explicitly states that documentation is missing.',
+    a: 'Every query runs Hybrid Weighted RRF combining dense Gemini embeddings with Okapi BM25 over your authorized PostgreSQL chunks, governed by a τ_conf = 0.26 confidence abstention gate. If evidence falls below threshold, Hippocampus explicitly abstains instead of guessing.',
   },
   {
     q: 'What document formats and sources can we index?',
-    a: 'You can drag and drop Markdown (.md), Plain Text (.txt), HTML runbooks, or JSON API specs directly in the Knowledge Sources console, paste documentation URLs, or sync pinned resolutions from Slack channels.',
+    a: 'Upload Markdown (.md), Plain Text (.txt), or HTML runbooks in Knowledge Sources, sync Markdown repositories via GitHub OAuth or HMAC-verified push webhooks, or import Google Docs via read-only Google Workspace OAuth.',
   },
   {
     q: 'How does the Slack Events API integration work?',
-    a: 'Hippocampus exposes POST /api/slack/events with HMAC-SHA256 request signing verification (v0:timestamp:rawBody). It handles url_verification challenges automatically, replies in-thread to @Hippocampus mentions, and greets new members on member_joined_channel events.',
+    a: 'Hippocampus exposes POST /api/slack/events with HMAC-SHA256 request signing verification (v0:timestamp:rawBody), deduplicates event_id retries in PostgreSQL, ignores bot self-messages, and delivers source-cited mrkdwn replies in-thread via Slack chat.postMessage.',
   },
   {
     q: 'Can we test the Slack bot before connecting our production workspace?',
-    a: 'Yes. The built-in Slack Events Simulator and RAG Playground in the web console let you fire real @Hippocampus mentions and member_joined_channel payloads against your live PostgreSQL knowledge base.',
+    a: 'Yes. The built-in Slack Events Simulator and RAG Playground in the web console let you test @Hippocampus mentions and member_joined_channel payloads against your indexed knowledge base in development.',
   },
 ];
 
@@ -121,9 +124,6 @@ export function LandingView({
 }: LandingViewProps) {
   const [workflowMode, setWorkflowMode] = useState<'solution' | 'problem'>(
     'solution'
-  );
-  const [billingCycle, setBillingCycle] = useState<'annual' | 'monthly'>(
-    'annual'
   );
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
@@ -249,15 +249,15 @@ export function LandingView({
               </div>
 
               <div className="border-t border-slate-800/80 pt-5 text-xs text-slate-400">
-                <span>900-char sliding-window chunking</span>
+                <span>Hybrid RRF + τ=0.26 abstention gate</span>
                 <span className="mx-2" aria-hidden="true">
                   ·
                 </span>
-                <span>HMAC-SHA256 verified Slack webhooks</span>
+                <span>Pre-retrieval 3-tier RBAC</span>
                 <span className="mx-2" aria-hidden="true">
                   ·
                 </span>
-                <span>Strict citation guardrails</span>
+                <span>HMAC-verified Slack &amp; GitHub webhooks</span>
               </div>
             </div>
           </div>
@@ -285,45 +285,45 @@ export function LandingView({
               )}
               <div className="bg-gradient-to-t from-black/90 via-black/60 to-transparent p-5">
                 <p className="text-xs font-medium text-slate-200">
-                  Live Architecture · Every query embeds via Gemini, matches top-K PostgreSQL chunks, and cites the verified source title.
+                  Live Architecture · Every query enforces Pre-Retrieval RBAC, fuses dense + BM25 chunks via RRF, and cites the verified source title.
                 </p>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Full-Width 4-Column Quantitative Strip Below Hero Split */}
+        {/* Full-Width 4-Column Quantitative Strip Below Hero Split (Verified from benchmarks/results.json) */}
         <div className="mt-12 grid grid-cols-1 gap-4 border-y border-slate-800/80 py-6 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <p className="font-mono text-2xl font-semibold text-white tabular-nums">
-              &lt; 1.2s
+              100.0%
             </p>
             <p className="mt-1 text-xs text-slate-400">
-              Median Slack @mention thread response latency
+              Exact-match &amp; conceptual Recall@5 (512/100 canonical)
             </p>
           </div>
           <div>
             <p className="font-mono text-2xl font-semibold text-white tabular-nums">
-              900 / 140
+              0.917
             </p>
             <p className="mt-1 text-xs text-slate-400">
-              Character chunk window with overlap preservation
+              MRR@5 (+37.9% relative MRR vs. pure dense search)
             </p>
           </div>
           <div>
             <p className="font-mono text-2xl font-semibold text-white tabular-nums">
-              96.4%
+              0.0%
             </p>
             <p className="mt-1 text-xs text-slate-400">
-              Mean mentor confidence across indexed runbooks
+              OOD hallucination (τ=0.26 gate) &amp; cross-role RBAC leakage
             </p>
           </div>
           <div>
             <p className="font-mono text-2xl font-semibold text-white tabular-nums">
-              100%
+              ~31.6–38.4 ms
             </p>
             <p className="mt-1 text-xs text-slate-400">
-              Answers linked to explicit source document titles
+              Retrieval latency (~1.10 s end-to-end RAG synthesis)
             </p>
           </div>
         </div>
@@ -359,17 +359,17 @@ export function LandingView({
                   01. Sliding-Window Document Ingestion & Vector Indexing
                 </h3>
                 <p className="text-sm leading-relaxed text-slate-300">
-                  Upload Markdown runbooks, plain-text guides, or internal URLs.
-                  Hippocampus splits documents along natural paragraph boundaries
-                  with a 140-character overlap so CLI commands and code blocks
-                  never lose context.
+                  Upload Markdown runbooks or sync GitHub repositories and
+                  Google Docs. Hippocampus splits documents along natural
+                  boundaries with sliding-window overlap so CLI commands and
+                  diagnostic codes never lose context.
                 </p>
                 <div className="pt-2 text-xs text-slate-400">
-                  <span>Supports .md, .txt, .html, URLs & Slack</span>
+                  <span>Supports .md, .txt, GitHub &amp; Google Docs</span>
                   <span className="mx-2" aria-hidden="true">
                     ·
                   </span>
-                  <span>Automatic chunk embedding</span>
+                  <span>900/140 runtime · 512/100 canonical eval</span>
                 </div>
                 <div className="pt-2">
                   <button
@@ -406,7 +406,7 @@ export function LandingView({
                 02. Sub-2s Slack Thread Mentorship
               </h3>
               <p className="text-sm leading-relaxed text-slate-300">
-                When an engineer tags <code className="text-emerald-300">@Hippocampus</code> in Slack or joins <code className="text-emerald-300">#eng-onboarding</code>, the agent replies in-thread with step-by-step instructions and source citations.
+                When an engineer tags <code className="text-emerald-300">@Hippocampus</code> in Slack or joins <code className="text-emerald-300">#eng-onboarding</code>, the agent replies in-thread with step-by-step instructions and source citations (~1.10 s median E2E synthesis).
               </p>
             </div>
             <div className="overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
@@ -487,7 +487,7 @@ export function LandingView({
                 <div className="flex items-center justify-between text-xs text-slate-400">
                   <span>#eng-onboarding · Slack Event Stream</span>
                   <span className="font-mono text-emerald-400 tabular-nums">
-                    Resolved in 840ms
+                    ~1.10 s E2E synthesis
                   </span>
                 </div>
                 <div className="space-y-3 text-sm">
@@ -496,7 +496,7 @@ export function LandingView({
                       @alex.chen · 10:14 AM
                     </p>
                     <p className="mt-1 text-slate-200">
-                      @Hippocampus How do I configure SAML SSO and what attributes are required?
+                      @Hippocampus Which PostgreSQL flag prevents PgBouncer connection exhaustion in serverless Cloud Run?
                     </p>
                   </div>
                   <div className="rounded-lg border border-slate-800 bg-slate-950/90 p-4 space-y-2">
@@ -504,10 +504,10 @@ export function LandingView({
                       Hippocampus Mentor · App · 10:14 AM
                     </p>
                     <p className="text-slate-200 text-xs leading-relaxed">
-                      Open <strong>Workspace Settings &gt; Security &amp; Identity &gt; SSO Provider</strong>, configure the ACS URL (<code>https://auth.hippocampus.internal/saml/callback</code>), and map <code>email</code>, <code>firstName</code>, <code>lastName</code>, and <code>groups</code> before uploading your X.509 certificate.
+                      Connect via the Cloud SQL Auth Proxy Unix socket (<code>/app/cloudsql/...</code>) with PgBouncer <code>pool_mode = transaction</code> and set pool size <code>max = 10</code> in <code>src/db/index.ts</code> so transient revisions never exhaust Postgres sockets.
                     </p>
                     <p className="text-[11px] text-slate-400 pt-1">
-                      Source: Engineering Onboarding &amp; SSO Setup Guide · Confidence: 96%
+                      [Source: PgBouncer Transaction Pooling &amp; Serverless Connection Saturation]
                     </p>
                   </div>
                 </div>
@@ -517,7 +517,7 @@ export function LandingView({
                 <div className="flex items-center justify-between text-xs text-slate-400">
                   <span>#eng-onboarding · Manual Thread</span>
                   <span className="font-mono text-amber-400 tabular-nums">
-                    4h 20m delay
+                    Hours of context switching
                   </span>
                 </div>
                 <div className="space-y-3 text-sm">
@@ -526,7 +526,7 @@ export function LandingView({
                       @alex.chen · 10:14 AM
                     </p>
                     <p className="mt-1 text-slate-200">
-                      Hey team, where is the latest doc on setting up local Postgres vector extensions and SAML SSO? The Notion link from 2024 is broken.
+                      Hey team, where is the latest doc on Cloud SQL PgBouncer pooling and pgvector HNSW flags? The old wiki link is dead.
                     </p>
                   </div>
                   <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
@@ -534,7 +534,7 @@ export function LandingView({
                       @staff.engineer · 2:34 PM
                     </p>
                     <p className="mt-1 text-xs text-slate-300">
-                      Sorry, was in incident review. Check the pinned message in #platform-ops or DM Sarah—she updated the script last sprint.
+                      Sorry, was in incident review. Check the pinned message in #platform-ops or DM Sarah—she updated the runbook last sprint.
                     </p>
                   </div>
                 </div>
@@ -593,41 +593,66 @@ export function LandingView({
         </div>
       </section>
 
-      {/* Proof of Impact Section (Claim-to-Proof Adjacency) */}
+      {/* Proof of Impact Section (Reproducible Empirical Benchmarks & Early-Access Pilot) */}
       <section
         id="impact"
         className="mx-auto max-w-7xl px-6 py-16 border-b border-slate-800/80"
       >
-        <div className="max-w-2xl space-y-2">
+        <div className="max-w-3xl space-y-2">
           <p className="text-xs font-medium text-emerald-400">
-            Verified Engineering Outcomes
+            Reproducible Empirical Proof · benchmarks/results.json
           </p>
-          <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Measured across production engineering workspaces.
+          <h2
+            className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white"
+            style={{ textWrap: 'balance' }}
+          >
+            Benchmarked across 52 engineering docs, 50 queries &amp; 600 ablation runs.
           </h2>
+          <p className="text-sm leading-relaxed text-slate-400">
+            Every metric below is reproduced via{' '}
+            <code className="text-slate-200">npm run benchmark</code> at the{' '}
+            <code className="text-slate-200">512/100</code> canonical chunking
+            configuration (<code className="text-slate-200">56</code> indexed chunks).
+          </p>
         </div>
 
-        <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
-          {CASE_STUDIES.map((study) => (
+        <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-5">
+          {EMPIRICAL_METRICS.map((item) => (
             <div
-              key={study.author}
-              className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/40 p-6 space-y-5"
+              key={item.label}
+              className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3"
             >
-              <div className="space-y-3">
-                <p className="font-display text-lg font-bold text-white">
-                  {study.metric}
+              <div className="space-y-2">
+                <p className="font-mono text-2xl font-bold text-white tabular-nums">
+                  {item.value}
                 </p>
-                <p className="text-xs text-emerald-400">{study.context}</p>
-                <p className="text-sm leading-relaxed text-slate-300">
-                  &ldquo;{study.quote}&rdquo;
+                <p className="font-display text-sm font-semibold text-emerald-400">
+                  {item.label}
                 </p>
               </div>
-              <div className="border-t border-slate-800/80 pt-4 text-xs">
-                <p className="font-semibold text-white">{study.author}</p>
-                <p className="text-slate-400">{study.role}</p>
-              </div>
+              <p className="text-xs leading-relaxed text-slate-400">
+                {item.detail}
+              </p>
             </div>
           ))}
+        </div>
+
+        <div className="mt-6 rounded-xl border border-slate-800 bg-slate-900/50 p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div className="space-y-1.5 max-w-2xl">
+            <p className="text-xs font-medium text-emerald-400">
+              Early Access / Design-Partner Pilot Program (3–5 Slack-first teams)
+            </p>
+            <p className="text-sm leading-relaxed text-slate-300">
+              We are onboarding an initial cohort of 3–5 Slack-first engineering teams to validate real-world #eng-onboarding deflection, pre-retrieval RBAC governance, and GitHub/Google Docs sync latency.
+            </p>
+          </div>
+          <a
+            href="#pilot-request"
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:border-emerald-500/60 hover:text-emerald-300 whitespace-nowrap shrink-0 self-start md:self-auto"
+          >
+            Join Pilot Cohort
+            <ArrowRight className="h-3.5 w-3.5" />
+          </a>
         </div>
       </section>
 
@@ -636,40 +661,16 @@ export function LandingView({
         id="pricing"
         className="mx-auto max-w-7xl px-6 py-16 border-b border-slate-800/80"
       >
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <div className="space-y-2">
-            <p className="text-xs font-medium text-emerald-400">
-              Predictable Workspace Pricing
-            </p>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Scale your onboarding knowledge base with zero per-query surprises.
-            </h2>
-          </div>
-
-          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-1 self-start">
-            <button
-              type="button"
-              onClick={() => setBillingCycle('annual')}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                billingCycle === 'annual'
-                  ? 'bg-emerald-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Annual Billing (Save 20%)
-            </button>
-            <button
-              type="button"
-              onClick={() => setBillingCycle('monthly')}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                billingCycle === 'monthly'
-                  ? 'bg-slate-800 text-white font-semibold'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Monthly Billing
-            </button>
-          </div>
+        <div className="max-w-2xl space-y-2">
+          <p className="text-xs font-medium text-emerald-400">
+            Predictable Workspace Pricing (INR)
+          </p>
+          <h2
+            className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white"
+            style={{ textWrap: 'balance' }}
+          >
+            Transparent seat bands built for Indian &amp; global B2B engineering teams.
+          </h2>
         </div>
 
         <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
@@ -691,9 +692,7 @@ export function LandingView({
                 </div>
                 <div className="flex items-baseline gap-2">
                   <span className="font-mono text-3xl font-bold text-white tabular-nums">
-                    {billingCycle === 'annual'
-                      ? plan.annualPrice
-                      : plan.monthlyPrice}
+                    {plan.price}
                   </span>
                   <span className="text-xs text-slate-400">{plan.cadence}</span>
                 </div>
@@ -724,6 +723,10 @@ export function LandingView({
             </div>
           ))}
         </div>
+
+        <p className="mt-5 text-xs text-slate-400">
+          Early-access pricing bands currently being validated with design partners.
+        </p>
       </section>
 
       {/* FAQ & Validated Lead Capture */}
@@ -766,24 +769,24 @@ export function LandingView({
             </div>
           </div>
 
-          <div className="lg:col-span-5">
+          <div id="pilot-request" className="lg:col-span-5">
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 space-y-4">
               <h3 className="font-display text-lg font-bold text-white">
-                Request Custom Slack &amp; SSO Deployment Guide
+                Apply for Early Access / Design-Partner Pilot
               </h3>
               <p className="text-xs leading-relaxed text-slate-400">
-                Need a dedicated pgvector architecture review or immediate access
-                to the console? Enter your work email or jump straight into the
-                live workspace.
+                Cohort open for 3–5 Slack-first engineering teams. Enter your
+                work email for Slack setup &amp; Cloud Run deployment onboarding,
+                or explore the live console right away.
               </p>
 
               {formSubmitted ? (
                 <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4 space-y-2">
                   <p className="text-xs font-semibold text-emerald-300">
-                    Deployment Architecture Pack Scheduled
+                    Design-Partner Pilot Request Recorded
                   </p>
                   <p className="text-xs text-slate-300">
-                    We recorded the onboarding request for <strong>{workEmail}</strong> ({teamSize}). You can also explore the live console right now.
+                    We recorded the pilot request for <strong>{workEmail}</strong> ({teamSize}). You can also explore the live console right now.
                   </p>
                   <button
                     type="button"

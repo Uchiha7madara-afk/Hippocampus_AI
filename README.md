@@ -52,7 +52,7 @@ Under the hood, `npm run benchmark` executes `tsx benchmarks/run_ablation.ts`, w
 
 ## System Overview & Core Capabilities
 
-**Hippocampus** is an enterprise-grade AI Knowledge & Engineering Onboarding Platform built with **React 19 + Vite**, **Express + TypeScript**, **PostgreSQL + Drizzle ORM + `pgvector`**, **Google Gemini (`gemini-embedding-2` & `gemini-3.8-flash`)**, and **Pino v10 structured telemetry**:
+**Hippocampus** is an enterprise-grade AI Knowledge & Engineering Onboarding Platform built with **React 19 + Vite 6**, **Express 4 + TypeScript**, **PostgreSQL + Drizzle ORM + `pgvector`**, **Google Gemini (`gemini-embedding-2` & `gemini-3.8-flash`, configurable via `GEMINI_EMBEDDING_MODEL` / `GEMINI_CHAT_MODEL`)**, and **Pino v10 structured telemetry**:
 
 1. **Hybrid Reciprocal Rank Fusion (`hybrid_rrf`) & 4-Mode Ablation Engine (`src/db/queries.ts`)**:
    - Combines dense cosine similarity (`gemini-embedding-2` / 64-dim latent subspace + signed feature-hashing fallback) with Okapi BM25 ($k_1 = 1.5, b = 0.75$) and exact technical identifier boosting via Weighted Reciprocal Rank Fusion:
@@ -60,15 +60,24 @@ Under the hood, `npm run benchmark` executes `tsx benchmarks/run_ablation.ts`, w
    - Enforces an evidence-calibrated confidence abstention gate ($\tau_{\text{conf}} = 0.26$) that eliminates out-of-domain hallucinations ($0.0\%$ OOD false-positive rate).
 2. **Pre-Retrieval Role-Based Access Control (RBAC) Isolation**:
    - Enforces a strict privilege lattice ($\text{Engineer} \prec \text{Manager} \prec \text{Admin}$) prior to candidate scoring ($\mathcal{C}_{\text{adm}}(r_u)$), guaranteeing $0.0\%$ cross-role document or query-log leakage.
-3. **Agentic Gemini Function Calling (`src/lib/ai.ts`)**:
-   - Equips `gemini-3.8-flash` with four live operational tools: `fetchJiraTicket`, `inspectGithubPullRequest`, `pingOnCallEngineer`, and `checkServiceHealth`.
-4. **Interactive Onboarding Checklists & Manager Cohort Governance (`src/components/OnboardingPanel.tsx`)**:
+3. **Agentic Gemini Function Calling (`src/lib/ai.ts`, `src/lib/tools.ts`)**:
+   - Equips `gemini-3.8-flash` (or configured `GEMINI_CHAT_MODEL`) with `fetchJiraTicket`, `inspectGithubPullRequest`, `pingOnCallEngineer`, and `checkServiceHealth` as **governed tool-calling adapters with cryptographic confirmation gates (simulated adapters in v1; `pingOnCallEngineer` hard-disabled in production until a live paging integration is wired)**.
+4. **Live Slack Events & In-Thread Reply Delivery (`src/lib/slack.ts`, `src/app-server.ts`)**:
+   - Verifies incoming `POST /api/slack/events` requests via HMAC-SHA256 (`SLACK_SIGNING_SECRET`), deduplicates `event_id` in PostgreSQL, ignores bot self-messages (`event.bot_id`), runs least-privilege `Engineer`-tier RAG search, and posts cited `mrkdwn` answers or onboarding welcomes in-thread via `https://slack.com/api/chat.postMessage` when `SLACK_BOT_TOKEN` is configured.
+5. **Interactive Onboarding Checklists & Manager Cohort Governance (`src/components/OnboardingPanel.tsx`)**:
    - PostgreSQL-backed `onboarding_tracks` and `user_progress` tables mapping Day 1, Week 1, and Month 1 engineering milestones with one-click RAG verification prompts and Manager cohort progress tracking.
-5. **Live External Knowledge Connectors (`src/lib/connectors.ts`, `src/components/ConnectorsPanel.tsx`)**:
-   - **GitHub Repository & Webhook Connector:** Syncs Markdown runbooks from GitHub repositories and processes HMAC-SHA256 verified `push` events (`POST /api/webhooks/github`) on `refs/heads/main`.
-   - **Google Workspace Drive & Docs Connector:** Uses Google OAuth (`drive.readonly`, `documents.readonly`) to convert Google Docs structural JSON paragraphs, headings, and tables into clean Markdown and index them into `document_chunks`.
-6. **Pino v10 Structured Observability (`src/lib/logger.ts`, `src/components/TelemetryModal.tsx`)**:
-   - Captures real-time JSON logs, latency percentiles, semantic cache hit rates, and Gemini token counters in a 120-event ring buffer.
+6. **Live External Knowledge Connectors (`src/lib/connectors.ts`, `src/components/ConnectorsPanel.tsx`)**:
+   - **GitHub Repository & Webhook Connector:** Syncs Markdown runbooks from allowlisted GitHub repositories and processes HMAC-SHA256 verified `push` events (`POST /api/webhooks/github`) on `refs/heads/main`.
+   - **Google Workspace Drive & Docs Connector:** Uses Google OAuth (`drive.readonly`, `documents.readonly`) with verified identity matching to convert Google Docs structural JSON paragraphs, headings, and tables into clean Markdown and index them into `document_chunks`.
+7. **Pino v10 Structured Observability (`src/lib/logger.ts`, `src/components/TelemetryModal.tsx`)**:
+   - Captures real-time JSON logs, latency percentiles, semantic cache hit rates, and Gemini token counters in a 120-event ring buffer with append-only `security_audit_logs` and audited Admin break-glass inspection (`POST /api/logs/break-glass`).
+
+---
+
+## Deployment Boundary: Single-Org Baseline vs. Multi-Tenant Roadmap
+
+- **Current Release (v1.0 / Mission 001.8–001.9 Baseline):** Designed and verified strictly for **single-organization workspace deployments** where all authenticated users belong to one engineering organization, partitioned internally by 3-tier Pre-Retrieval RBAC (`Engineer < Manager < Admin`), per-user ownership on OAuth connections / onboarding progress / tool confirmations, and Postgres-backed semantic cache generations.
+- **Planned Multi-Tenant Roadmap (Mission 002):** Dedicated tenant & `pgvector` namespace isolation, multi-workspace Slack routing, and custom enterprise SSO governance (SAML/OIDC) are planned for Mission 002 and are **not** active in v1.0. See [`docs/SECURITY_PRODUCTION_CONFIG.md`](./docs/SECURITY_PRODUCTION_CONFIG.md) and [`docs/LIVE_DEPLOYMENT_CHECKLIST.md`](./docs/LIVE_DEPLOYMENT_CHECKLIST.md) for deployment controls.
 
 ---
 

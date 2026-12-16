@@ -67,6 +67,7 @@ import {
 import { authorizeAndExecuteTool, TOOL_POLICY_REGISTRY } from './lib/tools.ts';
 import {
   buildWelcomeMessage,
+  postSlackReply,
   type SlackEventPayload,
   verifySlackRequest,
 } from './lib/slack.ts';
@@ -133,6 +134,7 @@ export interface AppServerOptions {
   googleDriveTimeoutMs?: number;
   ragAiClient?: GeminiGenerateClient | null;
   upsertConnectorDoc?: typeof upsertConnectorDocument;
+  slackFetcher?: typeof fetch;
 }
 
 interface RawBodyRequest extends AuthRequest {
@@ -569,6 +571,7 @@ export function createApp(options: AppServerOptions = {}): Express {
     'ragAiClient' in options ? { aiClient: options.ragAiClient } : undefined;
   const upsertConnectorDoc =
     options.upsertConnectorDoc ?? upsertConnectorDocument;
+  const slackFetch = options.slackFetcher ?? fetch;
 
   // Isolated development-only Slack simulator dedupe cache (never touches production DB)
   const devSimulatedSlackEventIds = new Set<string>();
@@ -629,6 +632,22 @@ export function createApp(options: AppServerOptions = {}): Express {
       const proto = req.protocol || 'http';
       const sameOrigin = host ? `${proto}://${host}` : null;
       isAllowed = sameOrigin !== null && normalizedOrigin === sameOrigin;
+    } else if (
+      !isAllowed &&
+      isProd &&
+      allowedOrigins.length === 0 &&
+      Boolean(process.env.K_SERVICE?.trim())
+    ) {
+      // Managed Cloud Run fallback when neither ALLOWED_ORIGINS nor APP_URL was injected:
+      // allow exact HTTPS same-origin requests strictly for Cloud Run *.run.app hosts.
+      const host = req.get('host')?.trim().toLowerCase();
+      if (
+        host &&
+        /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$/.test(host) &&
+        normalizedOrigin.toLowerCase() === `https://${host}`
+      ) {
+        isAllowed = true;
+      }
     }
 
     res.setHeader('Vary', 'Origin');
@@ -3479,13 +3498,64 @@ export function createApp(options: AppServerOptions = {}): Express {
     requestId?: string
   ) {
     const startTime = Date.now();
+    const channel = event.channel || '#eng-onboarding';
+    const threadTs = event.thread_ts || event.ts;
+
+    // Prevent infinite Slack bot-to-bot reply loops
+    if (event.bot_id) {
+      emitStructuredLog({
+        level: 'info',
+        component: 'slack',
+        event: 'slack.bot_message_ignored',
+        requestId,
+        metadata: {
+          channel,
+          eventType: event.type,
+        },
+        message: 'Ignored bot-originated Slack event to prevent reply loops.',
+      });
+      return {
+        skipped: 'bot_message' as const,
+        eventType: event.type,
+        channel,
+      };
+    }
+
+    const deliverOutboundReply = async (replyText: string) => {
+      const botToken = process.env.SLACK_BOT_TOKEN?.trim();
+      if (!botToken) {
+        emitStructuredLog({
+          level: 'info',
+          component: 'slack',
+          event: 'slack.reply_skipped_no_bot_token',
+          requestId,
+          metadata: {
+            channel,
+            eventType: event.type,
+            hasThreadTs: Boolean(threadTs),
+          },
+          message:
+            'SLACK_BOT_TOKEN is not set; persisted Slack reply to query_logs only.',
+        });
+        return { ok: false, skipped: true as const };
+      }
+      return postSlackReply({
+        channel,
+        text: replyText,
+        threadTs,
+        botToken,
+        requestId,
+        fetcher: slackFetch,
+      });
+    };
+
     if (event.type === 'member_joined_channel') {
-      const welcome = buildWelcomeMessage(event.channel || '#eng-onboarding');
+      const welcome = buildWelcomeMessage(channel);
       const latencyMs = Math.max(12, Date.now() - startTime);
       await recordQueryLog({
         userUid: null,
         userHandle: event.user || '@new.hire',
-        channel: `Slack ${event.channel || '#eng-onboarding'}`,
+        channel: `Slack ${channel}`,
         query: '[Event: member_joined_channel] Proactive onboarding greeting',
         answer: welcome,
         sources: ['Engineering Onboarding & SSO Setup Guide'],
@@ -3500,9 +3570,10 @@ export function createApp(options: AppServerOptions = {}): Express {
         requiredRole: 'Engineer',
         toolCalls: [],
       });
+      const delivery = await deliverOutboundReply(welcome);
       return {
         eventType: 'member_joined_channel' as const,
-        channel: event.channel || '#eng-onboarding',
+        channel,
         reply: welcome,
         sources: ['Engineering Onboarding & SSO Setup Guide'],
         confidence: 99,
@@ -3510,6 +3581,7 @@ export function createApp(options: AppServerOptions = {}): Express {
         cacheHit: true,
         totalTokens: 0,
         toolCalls: [],
+        delivery,
       };
     }
 
@@ -3518,17 +3590,20 @@ export function createApp(options: AppServerOptions = {}): Express {
       .trim();
 
     if (!cleanQuestion) {
+      const promptReply =
+        "Hi! Mention me with a question like `@Hippocampus How do I configure PgBouncer?` and I'll search our engineering docs.";
+      const delivery = await deliverOutboundReply(promptReply);
       return {
         eventType: 'app_mention' as const,
-        channel: event.channel || '#eng-onboarding',
-        reply:
-          "Hi! Mention me with a question like `@Hippocampus How do I configure SSO?` and I'll search our engineering docs.",
+        channel,
+        reply: promptReply,
         sources: [],
         confidence: 100,
         latencyMs: 15,
         cacheHit: true,
         totalTokens: 0,
         toolCalls: [],
+        delivery,
       };
     }
 
@@ -3545,7 +3620,7 @@ export function createApp(options: AppServerOptions = {}): Express {
       await recordQueryLog({
         userUid: null,
         userHandle: event.user || '@slack.engineer',
-        channel: `Slack ${event.channel || '#eng-onboarding'}`,
+        channel: `Slack ${channel}`,
         query: cleanQuestion,
         answer: cached.answer,
         sources: cached.sources || [],
@@ -3562,9 +3637,10 @@ export function createApp(options: AppServerOptions = {}): Express {
         requiredRole: slackRole,
         toolCalls: cached.toolCalls || [],
       });
+      const delivery = await deliverOutboundReply(cached.answer);
       return {
         eventType: 'app_mention' as const,
-        channel: event.channel || '#eng-onboarding',
+        channel,
         reply: cached.answer,
         sources: cached.sources || [],
         confidence: cached.confidence || 95,
@@ -3572,6 +3648,7 @@ export function createApp(options: AppServerOptions = {}): Express {
         cacheHit: true,
         totalTokens: 0,
         toolCalls: cached.toolCalls || [],
+        delivery,
       };
     }
 
@@ -3614,7 +3691,7 @@ export function createApp(options: AppServerOptions = {}): Express {
     await recordQueryLog({
       userUid: null,
       userHandle: event.user || '@slack.engineer',
-      channel: `Slack ${event.channel || '#eng-onboarding'}`,
+      channel: `Slack ${channel}`,
       query: cleanQuestion,
       answer: ragResult.answer,
       sources: ragResult.sources,
@@ -3630,9 +3707,11 @@ export function createApp(options: AppServerOptions = {}): Express {
       toolCalls: ragResult.toolCalls,
     });
 
+    const delivery = await deliverOutboundReply(ragResult.answer);
+
     return {
       eventType: 'app_mention' as const,
-      channel: event.channel || '#eng-onboarding',
+      channel,
       reply: ragResult.answer,
       sources: ragResult.sources,
       confidence: ragResult.confidence,
@@ -3640,6 +3719,7 @@ export function createApp(options: AppServerOptions = {}): Express {
       cacheHit: false,
       totalTokens: ragResult.totalTokens,
       toolCalls: ragResult.toolCalls,
+      delivery,
     };
   }
 
