@@ -177,5 +177,15 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
+      - name: Build Production Frontend Bundle
+        run: npm run build
+
       - name: Run Playwright E2E Test Suite
+        env:
+          NODE_ENV: production
+          PORT: '3000'
+          APP_URL: https://ci.hippocampus.internal
+          ALLOWED_ORIGINS: https://ci.hippocampus.internal
+          CONNECTOR_TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+          GITHUB_ALLOWED_REPOS: org/ci-repo
         run: npx playwright test
