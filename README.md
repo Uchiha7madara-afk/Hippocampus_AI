@@ -1,99 +1,118 @@
-# Hippocampus — Enterprise Hybrid RAG & Agentic Onboarding System
+# Hippocampus AI
 
-[![Research Report](https://img.shields.io/badge/Technical_Paper-HIPPOCAMPUS__RESEARCH__REPORT.md-4f46e5?style=for-the-badge)](./docs/research/HIPPOCAMPUS_RESEARCH_REPORT.md)
-[![IEEE LaTeX Manuscript](https://img.shields.io/badge/IEEE_LaTeX-hippocampus__ieee__paper.tex-0f766e?style=for-the-badge)](./docs/research/hippocampus_ieee_paper.tex)
-[![IEEE PDF Target](https://img.shields.io/badge/IEEE_PDF-hippocampus__ieee__paper.pdf-b91c1c?style=for-the-badge)](./docs/research/hippocampus_ieee_paper.pdf)
-[![Empirical Results](https://img.shields.io/badge/Benchmarks-results.json_%7C_ablation__table.csv-1d4ed8?style=for-the-badge)](./benchmarks/results.json)
+**RBAC-hardened Hybrid RAG enterprise onboarding mentor for Slack.**  
+Indexes engineering runbooks, architecture docs, and pinned Slack resolutions into PostgreSQL (`pgvector` + Okapi BM25) to answer new-hire questions with verifiable source attribution and zero cross-tier leakage.
 
-> **Research Study:** *Hybrid Lexical-Dense Retrieval with Role-Constrained Context Gating in Enterprise Knowledge Systems (Hippocampus)*  
-> **Author:** **Aniket Kumar Choudhary** — Department of Artificial Intelligence & Data Science, Indian Institute of Technology (IIT) Jodhpur (`aniketkumarchoudhary629@gmail.com` | GitHub: [`Uchiha7madara-afk`](https://github.com/Uchiha7madara-afk))  
-> **Quick Links:** [2-Page Technical Research Paper (Markdown)](./docs/research/HIPPOCAMPUS_RESEARCH_REPORT.md) · [2-Column IEEEtran Manuscript (`.tex`)](./docs/research/hippocampus_ieee_paper.tex) · [Evaluation Dataset (`52` Docs / `50` Queries)](./benchmarks/eval_dataset.json) · [Ablation Runner (`run_ablation.ts`)](./benchmarks/run_ablation.ts)
-
----
-
-## Key Empirical Benchmarks (`N = 52` Enterprise Docs, `50` Ground-Truth Queries)
-
-All metrics below are measured directly against our retrieval pipeline (`src/db/queries.ts` & `src/lib/ai.ts`) and exported to [`./benchmarks/results.json`](./benchmarks/results.json) and [`./benchmarks/ablation_table.csv`](./benchmarks/ablation_table.csv).
-
-### 1. Retrieval Regime Ablation (`W = 512, O = 100` Sliding-Window Segmentation, `56` Indexed Chunks)
-
-| Retrieval Mode | Exact-Match Recall@5 (%) | Conceptual Recall@5 (%) | Overall Recall@3 (%) | Overall Recall@5 (%) | MRR@5 | OOD Hallucination Rate (%) | RBAC Leakage Rate (%) | P50 Retrieval (ms) | P95 Retrieval (ms) | E2E Synthesis (s) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `sparse_bm25` (Okapi BM25 Only) | **100.0%** | 75.0% | 85.0% | 87.5% | 0.831 | 100.0% | **0.0%** | **24.02 ms** | **29.80 ms** | 1.22 s |
-| `dense_vector` (Dense Cosine Only) | 60.0% | **100.0%** | 75.0% | 80.0% | 0.665 | 100.0% | **0.0%** | 30.04 ms | 40.39 ms | 1.23 s |
-| `linear_sum` (Min-Max Linear $\alpha=0.65$) | 90.0% | **100.0%** | 90.0% | 95.0% | 0.850 | 100.0% | **0.0%** | 33.70 ms | 42.45 ms | 1.23 s |
-| **`hybrid_rrf` (Weighted RRF + $\tau_{\text{conf}}$ Gate)** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **0.917** | **0.0%** | **0.0%** | 33.37 ms | 38.42 ms | **1.10 s** |
-
-### 2. Chunking Granularity Ablation (`hybrid_rrf` with $\alpha = 0.65, k = 60, \tau_{\text{conf}} = 0.26$)
-
-| Chunking Config ($W / O$) | Indexed Chunks ($N$) | Exact-Match Recall@5 (%) | Conceptual Recall@5 (%) | Overall Recall@5 (%) | MRR@5 | OOD Hallucination Rate (%) | RBAC Leakage Rate (%) | P50 Retrieval (ms) | P95 Retrieval (ms) | E2E Synthesis (s) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`256 / 50`** (Fine) | 105 | **100.0%** | **100.0%** | **100.0%** | 0.871 | **0.0%** | **0.0%** | 41.87 ms | 49.49 ms | **0.97 s** |
-| **`512 / 100`** (Canonical) | 56 | **100.0%** | **100.0%** | **100.0%** | 0.917 | **0.0%** | **0.0%** | 33.37 ms | **38.42 ms** | 1.10 s |
-| **`1024 / 200`** (Coarse) | 52 | **100.0%** | **100.0%** | **100.0%** | **0.925** | **0.0%** | **0.0%** | **32.28 ms** | 46.39 ms | 1.29 s |
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Render-46E3B7?style=for-the-badge&logo=render&logoColor=000)](https://hippocampus-ai-ayb1.onrender.com)
+[![Health Check](https://img.shields.io/badge/API_Health-Live-22c55e?style=for-the-badge)](https://hippocampus-ai-ayb1.onrender.com/api/health)
+[![Security Suite](https://img.shields.io/badge/Security_Tests-88%20Pass%20%2F%200%20Fail-0ea5e9?style=for-the-badge)](#security--access-control)
+[![Recall@5](https://img.shields.io/badge/Recall%405-100.0%25-6366f1?style=for-the-badge)](#retrieval-benchmarks)
+[![MRR@5](https://img.shields.io/badge/MRR%405-0.917-8b5cf6?style=for-the-badge)](#retrieval-benchmarks)
 
 ---
 
-## Single-Command Benchmark Reproduction
+## Why Hippocampus AI?
 
-Any reviewer can reproduce the complete $4 \times 3$ ablation study ($4$ retrieval modes $\times$ $3$ chunking granularities $\times$ $50$ queries $= 600$ evaluated query executions) and regenerate `./benchmarks/results.json` and `./benchmarks/ablation_table.csv` with a single command:
+Senior engineers lose hours every week answering repeat onboarding questions already buried across Markdown runbooks, Notion docs, and Slack threads. Standard RAG bots either hallucinate on out-of-domain questions or leak Manager/Admin documentation to junior hires.
 
-```bash
-npm run benchmark
+Hippocampus AI solves this with:
+- **Pre-Retrieval 3-Tier RBAC + PostgreSQL RLS:** Access control (`Engineer`, `Manager`, `Admin`) is enforced *before* vector/BM25 retrieval—unauthorized chunks never reach the LLM context window.
+- **4-Mode Hybrid Retrieval (Dense + BM25 RRF):** Combines semantic embeddings (`gemini-embedding-2`) with exact lexical matching (Okapi BM25) via Reciprocal Rank Fusion so exact error codes (e.g. `ERR_SAML_SIGNATURE_SKEW`) and conceptual queries both hit rank 1.
+- **Calibrated Abstention Gate ($\tau_{\text{conf}} = 0.26$):** Refuses out-of-domain queries instead of fabricating answers.
+
+---
+
+## Live Demo
+
+- **Production App:** [https://hippocampus-ai-ayb1.onrender.com](https://hippocampus-ai-ayb1.onrender.com)
+- **Health Endpoint:** [https://hippocampus-ai-ayb1.onrender.com/api/health](https://hippocampus-ai-ayb1.onrender.com/api/health)
+
+> *Note: Hosted on Render's free tier; the first request after inactivity may take ~45 seconds to cold-start.*
+
+---
+
+## Retrieval Benchmarks
+
+Evaluated across a 52-document enterprise engineering corpus (`npm run benchmark`):
+
+| Metric | Score | Notes |
+|---|---|---|
+| **Recall@5** | **100.0%** | 4-mode Hybrid RRF (pgvector + Okapi BM25) |
+| **MRR@5** | **0.917** | Exact error codes + conceptual onboarding queries |
+| **RBAC Leakage Rate** | **0.0%** | Enforced pre-retrieval + PostgreSQL RLS |
+| **OOD Abstention Gate** | **$\tau_{\text{conf}} = 0.26$** | Rejects out-of-domain queries cleanly |
+| **Security Regression Suite** | **88 pass / 0 fail** | Auth, RBAC, HMAC webhooks, headers, env validation |
+
+---
+
+## System Architecture
+
+```text
+React 19 + Vite 6 (7-Panel Knowledge Console)
+        │  HTTPS + Firebase ID Token
+        ▼
+Node.js 24 + Express 4 (Zod Env Guard · CSP/HSTS · Rate Limiting · HMAC Webhooks)
+        │
+        ├──► Pre-Retrieval RBAC Filter (Engineer | Manager | Admin)
+        ├──► PostgreSQL 16 + pgvector + Okapi BM25 (Supabase + Drizzle ORM + RLS)
+        └──► Reciprocal Rank Fusion (RRF) ─► Confidence Gate ─► Gemini API (Cited Response)
 ```
 
-Under the hood, `npm run benchmark` executes `tsx benchmarks/run_ablation.ts`, which:
-1. Loads the 52-document enterprise corpus and 50 ground-truth queries from [`./benchmarks/eval_dataset.json`](./benchmarks/eval_dataset.json) ($20$ Exact-Match, $20$ Conceptual Paraphrase, $5$ Out-of-Domain Adversarial, and $5$ Cross-Role RBAC Adversarial queries).
-2. Segments and embeds the corpus across `256/50` ($105$ chunks), `512/100` ($56$ chunks), and `1024/200` ($52$ chunks).
-3. Evaluates `sparse_bm25`, `dense_vector`, `linear_sum`, and `hybrid_rrf` via `rankCandidateChunks()` in [`src/db/queries.ts`](./src/db/queries.ts), streaming structured JSON telemetry through Pino v10 (`src/lib/logger.ts`).
-4. Writes full experimental outputs to [`./benchmarks/results.json`](./benchmarks/results.json) and [`./benchmarks/ablation_table.csv`](./benchmarks/ablation_table.csv).
+### Workspace Modules (7 Panels)
+1. **Dashboard** — Live corpus metrics, sync health, and recent query activity.
+2. **RAG Playground** — Interactive query tester with one-click error-code, conceptual, and out-of-domain probes.
+3. **Onboarding Tracks** — Structured Day 1, Week 1, and Month 1 cohort progression.
+4. **Knowledge Sources** — Document ingestion and 3-tier RBAC visibility controls.
+5. **Connectors** — GitHub webhook sync and incremental Google Drive OAuth integration.
+6. **Slack Simulator** — HMAC-verified Slack Events API testing console.
+7. **Query Logs** — Full retrieval trace and citation audit log.
 
 ---
 
-## System Overview & Core Capabilities
+## Security & Access Control
 
-**Hippocampus** is an enterprise-grade AI Knowledge & Engineering Onboarding Platform built with **React 19 + Vite 6**, **Express 4 + TypeScript**, **PostgreSQL + Drizzle ORM + `pgvector`**, **Google Gemini (`gemini-embedding-2` & `gemini-3.8-flash`, configurable via `GEMINI_EMBEDDING_MODEL` / `GEMINI_CHAT_MODEL`)**, and **Pino v10 structured telemetry**:
-
-1. **Hybrid Reciprocal Rank Fusion (`hybrid_rrf`) & 4-Mode Ablation Engine (`src/db/queries.ts`)**:
-   - Combines dense cosine similarity (`gemini-embedding-2` / 64-dim latent subspace + signed feature-hashing fallback) with Okapi BM25 ($k_1 = 1.5, b = 0.75$) and exact technical identifier boosting via Weighted Reciprocal Rank Fusion:
-     $$\text{RRF}(q, c) = \frac{\alpha}{60 + \text{rank}_{\text{dense}}(q, c)} + \frac{1 - \alpha}{60 + \text{rank}_{\text{bm25}}(q, c)}, \quad \alpha = 0.65$$
-   - Enforces an evidence-calibrated confidence abstention gate ($\tau_{\text{conf}} = 0.26$) that eliminates out-of-domain hallucinations ($0.0\%$ OOD false-positive rate).
-2. **Pre-Retrieval Role-Based Access Control (RBAC) Isolation**:
-   - Enforces a strict privilege lattice ($\text{Engineer} \prec \text{Manager} \prec \text{Admin}$) prior to candidate scoring ($\mathcal{C}_{\text{adm}}(r_u)$), guaranteeing $0.0\%$ cross-role document or query-log leakage.
-3. **Agentic Gemini Function Calling (`src/lib/ai.ts`, `src/lib/tools.ts`)**:
-   - Equips `gemini-3.8-flash` (or configured `GEMINI_CHAT_MODEL`) with `fetchJiraTicket`, `inspectGithubPullRequest`, `pingOnCallEngineer`, and `checkServiceHealth` as **governed tool-calling adapters with cryptographic confirmation gates (simulated adapters in v1; `pingOnCallEngineer` hard-disabled in production until a live paging integration is wired)**.
-4. **Live Slack Events & In-Thread Reply Delivery (`src/lib/slack.ts`, `src/app-server.ts`)**:
-   - Verifies incoming `POST /api/slack/events` requests via HMAC-SHA256 (`SLACK_SIGNING_SECRET`), deduplicates `event_id` in PostgreSQL, ignores bot self-messages (`event.bot_id`), runs least-privilege `Engineer`-tier RAG search, and posts cited `mrkdwn` answers or onboarding welcomes in-thread via `https://slack.com/api/chat.postMessage` when `SLACK_BOT_TOKEN` is configured.
-5. **Interactive Onboarding Checklists & Manager Cohort Governance (`src/components/OnboardingPanel.tsx`)**:
-   - PostgreSQL-backed `onboarding_tracks` and `user_progress` tables mapping Day 1, Week 1, and Month 1 engineering milestones with one-click RAG verification prompts and Manager cohort progress tracking.
-6. **Live External Knowledge Connectors (`src/lib/connectors.ts`, `src/components/ConnectorsPanel.tsx`)**:
-   - **GitHub Repository & Webhook Connector:** Syncs Markdown runbooks from allowlisted GitHub repositories and processes HMAC-SHA256 verified `push` events (`POST /api/webhooks/github`) on `refs/heads/main`.
-   - **Google Workspace Drive & Docs Connector:** Uses Google OAuth (`drive.readonly`, `documents.readonly`) with verified identity matching to convert Google Docs structural JSON paragraphs, headings, and tables into clean Markdown and index them into `document_chunks`.
-7. **Pino v10 Structured Observability (`src/lib/logger.ts`, `src/components/TelemetryModal.tsx`)**:
-   - Captures real-time JSON logs, latency percentiles, semantic cache hit rates, and Gemini token counters in a 120-event ring buffer with append-only `security_audit_logs` and audited Admin break-glass inspection (`POST /api/logs/break-glass`).
+- **Fail-Closed Startup Validation:** Strict Zod runtime validation (`src/lib/env.ts`) blocks production boot if required HTTPS origins or secrets are missing.
+- **Database-Level Isolation:** PostgreSQL Row-Level Security (RLS) paired with pre-retrieval RBAC filtering.
+- **Hardened HTTP Surface:** Strict CSP, HSTS, `X-Frame-Options: DENY`, safe error handling (zero stack-trace leakage), and HMAC signature verification for Slack & GitHub webhooks.
+- **Idempotent Seeding:** Fresh databases automatically seed 7 role-tiered runbooks and onboarding tracks on first boot without overwriting existing data.
 
 ---
 
-## Deployment Boundary: Single-Org Baseline vs. Multi-Tenant Roadmap
+## Tech Stack
 
-- **Current Release (v1.0 / Mission 001.8–001.9 Baseline):** Designed and verified strictly for **single-organization workspace deployments** where all authenticated users belong to one engineering organization, partitioned internally by 3-tier Pre-Retrieval RBAC (`Engineer < Manager < Admin`), per-user ownership on OAuth connections / onboarding progress / tool confirmations, and Postgres-backed semantic cache generations.
-- **Planned Multi-Tenant Roadmap (Mission 002):** Dedicated tenant & `pgvector` namespace isolation, multi-workspace Slack routing, and custom enterprise SSO governance (SAML/OIDC) are planned for Mission 002 and are **not** active in v1.0. See [`docs/SECURITY_PRODUCTION_CONFIG.md`](./docs/SECURITY_PRODUCTION_CONFIG.md) and [`docs/LIVE_DEPLOYMENT_CHECKLIST.md`](./docs/LIVE_DEPLOYMENT_CHECKLIST.md) for deployment controls.
+| Layer | Technologies |
+|---|---|
+| **Frontend** | React 19, Vite 6, TypeScript, Tailwind CSS |
+| **Backend** | Node.js 24, Express 4, Zod |
+| **Database & Search** | PostgreSQL 16, `pgvector`, Okapi BM25, Drizzle ORM, Supabase |
+| **AI & Auth** | Google Gemini APIs, Firebase Authentication |
+| **DevOps & QA** | Docker (multi-stage non-root build), Render, GitHub Actions, Playwright E2E |
 
 ---
 
-## Quick Start & Development Scripts
+## Local Setup
 
 ```bash
-# Install dependencies
-npm install
+# 1. Clone & install
+git clone [https://github.com/Uchiha7madara-afk/Hippocampus_AI.git](https://github.com/Uchiha7madara-afk/Hippocampus_AI.git)
+cd Hippocampus_AI
+npm ci
 
-# Start full-stack Express + Vite development server on port 3000
+# 2. Configure environment
+cp .env.example .env
+# Fill in DATABASE_URL (PostgreSQL 16 + pgvector), GEMINI_API_KEY, and Firebase config
+
+# 3. Run migrations & start dev server
+npm run db:migrate
 npm run dev
+```
 
-# Run the automated 4x3 empirical RAG & RBAC ablation benchmark suite
-npm run benchmark
+### Verification Commands
 
-# Type-check and build for production
+```bash
+npm run typecheck
 npm run lint
 npm run build
+env -u GEMINI_API_KEY npm run test:security
+npx playwright test
 ```
