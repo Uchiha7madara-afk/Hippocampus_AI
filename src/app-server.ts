@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express, {
   type Express,
   type Request,
@@ -135,6 +138,29 @@ export interface AppServerOptions {
   ragAiClient?: GeminiGenerateClient | null;
   upsertConnectorDoc?: typeof upsertConnectorDocument;
   slackFetcher?: typeof fetch;
+  serveStatic?: boolean;
+  distPath?: string;
+}
+
+const APP_SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Resolves the built frontend `dist` directory containing `index.html`,
+ * checking both `process.cwd()` and paths relative to `src/app-server.ts`
+ * so production deploys succeed regardless of launch working directory.
+ */
+export function resolveProductionDistPath(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'dist'),
+    path.resolve(APP_SERVER_DIR, '..', 'dist'),
+    path.resolve(APP_SERVER_DIR, 'dist'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'index.html'))) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 interface RawBodyRequest extends AuthRequest {
@@ -4031,6 +4057,43 @@ export function createApp(options: AppServerOptions = {}): Express {
       requestId: req.requestId,
     });
   });
+
+  // Production static asset serving & SPA fallback (mounted after /api/* JSON 404
+  // and before the global error handler so sendFile errors never bypass safe handling).
+  const shouldServeStatic =
+    options.serveStatic ?? process.env.NODE_ENV === 'production';
+  if (shouldServeStatic) {
+    const distPath = options.distPath ?? resolveProductionDistPath();
+    if (distPath) {
+      app.use(express.static(distPath, { index: 'index.html' }));
+      app.get('/assets/*', (_req: Request, res: Response) => {
+        return res.status(404).type('text/plain').send('Asset not found');
+      });
+      app.get('*', (req: Request, res: Response, next: NextFunction) => {
+        if (
+          req.path === '/api' ||
+          req.path.startsWith('/api/') ||
+          req.path.startsWith('/auth/')
+        ) {
+          return next();
+        }
+        return res.sendFile('index.html', { root: distPath }, (err) => {
+          if (err) {
+            return next(err);
+          }
+        });
+      });
+    } else {
+      emitStructuredLog({
+        level: 'warn',
+        component: 'api',
+        event: 'server.static_dist_missing',
+        metadata: { cwd: process.cwd() },
+        message:
+          'Production static bundle (dist/index.html) was not found; SPA fallback is disabled.',
+      });
+    }
+  }
 
   // Global safe error handler
   app.use(

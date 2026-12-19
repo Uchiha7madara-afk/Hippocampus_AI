@@ -1,7 +1,5 @@
-import express from 'express';
-import path from 'path';
 import * as dotenv from 'dotenv';
-import { createApp } from './src/app-server.ts';
+import { createApp, resolveProductionDistPath } from './src/app-server.ts';
 import {
   assertSafeProductionConfig,
   hasExplicitDatabaseConfig,
@@ -57,11 +55,25 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    const distPath = resolveProductionDistPath();
+    if (distPath) {
+      emitStructuredLog({
+        level: 'info',
+        component: 'api',
+        event: 'server.static_ready',
+        metadata: { distPath },
+        message: `Serving production SPA bundle from ${distPath}`,
+      });
+    } else {
+      emitStructuredLog({
+        level: 'error',
+        component: 'api',
+        event: 'server.static_missing',
+        metadata: { cwd: process.cwd() },
+        message:
+          'Production static bundle dist/index.html was not found. Ensure `npm run build` ran before starting the server.',
+      });
+    }
   }
 
   app.listen(PORT, '0.0.0.0', () => {

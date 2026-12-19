@@ -1504,15 +1504,44 @@ describe('Mission 001 — Enterprise Security Hardening Adversarial Suite', () =
       });
       assert.equal(invalidSchemaRes.status, 400);
 
+      // Wait for the earlier async Slack Events webhook (Ev_FRESH_RETRY_TEST_01)
+      // to flush its background query_logs insert before snapshotting the baseline.
+      const fetchAdminLogs = async () =>
+        (
+          (await (
+            await fetch(`${baseUrl}/api/logs`, {
+              headers: { Authorization: 'Bearer valid-admin-token-0001' },
+            })
+          ).json()) as {
+            logs: Array<{ userHandle?: string; channel?: string }>;
+          }
+        ).logs;
+
+      let baselineLogs = await fetchAdminLogs();
+      const flushDeadline = Date.now() + 5000;
+      while (
+        !baselineLogs.some(
+          (log) =>
+            log.userHandle === 'U12345' &&
+            log.channel === 'Slack #eng-onboarding'
+        ) &&
+        Date.now() < flushDeadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        baselineLogs = await fetchAdminLogs();
+      }
+      assert.ok(
+        baselineLogs.some(
+          (log) =>
+            log.userHandle === 'U12345' &&
+            log.channel === 'Slack #eng-onboarding'
+        ),
+        'Expected async Slack webhook (Ev_FRESH_RETRY_TEST_01) to flush into query_logs before dry-run check'
+      );
+
       // Dev simulator in NODE_ENV=development is strictly non-mutating dry-run
       process.env.NODE_ENV = 'development';
-      const logsBefore = (
-        (await (
-          await fetch(`${baseUrl}/api/logs`, {
-            headers: { Authorization: 'Bearer valid-admin-token-0001' },
-          })
-        ).json()) as { logs: unknown[] }
-      ).logs.length;
+      const logsBefore = baselineLogs.length;
 
       const simRes = await fetch(`${baseUrl}/api/dev/slack/events/simulate`, {
         method: 'POST',
@@ -1534,17 +1563,16 @@ describe('Mission 001 — Enterprise Security Hardening Adversarial Suite', () =
       const simBody = (await simRes.json()) as { dryRun: boolean };
       assert.equal(simBody.dryRun, true);
 
-      const logsAfter = (
-        (await (
-          await fetch(`${baseUrl}/api/logs`, {
-            headers: { Authorization: 'Bearer valid-admin-token-0001' },
-          })
-        ).json()) as { logs: unknown[] }
-      ).logs.length;
+      const afterLogs = await fetchAdminLogs();
       assert.equal(
-        logsAfter,
+        afterLogs.length,
         logsBefore,
         'Dev Slack simulator must never mutate production query_logs'
+      );
+      assert.equal(
+        afterLogs.some((log) => log.userHandle === 'U_DRYRUN'),
+        false,
+        'Dev Slack simulator dry-run event must never appear in query_logs'
       );
     });
 
