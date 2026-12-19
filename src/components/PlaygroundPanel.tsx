@@ -58,34 +58,21 @@ interface PlaygroundPanelProps {
 
 const STARTER_PROMPTS: { label: string; prompt: string; tag: string }[] = [
   {
-    label: 'Hybrid BM25 + Vector + Jira Tool',
+    label: 'Exact Error Code',
     prompt:
-      'Check Jira ticket ENG-1042 and explain how to fix ERR_SAML_SIGNATURE_SKEW during Okta SSO setup.',
-    tag: 'Jira + Exact Error Code',
+      'How do I fix ERR_SAML_SIGNATURE_SKEW during SAML 2.0 SSO setup?',
+    tag: 'BM25 + RRF',
   },
   {
-    label: 'GitHub PR Inspection + Hybrid RRF',
+    label: 'Onboarding Guide',
     prompt:
-      'Inspect GitHub PR #418 and explain how our Hybrid RRF search combines pgvector and BM25.',
-    tag: 'GitHub PR #418',
-  },
-  {
-    label: 'Live Service Health + Incident Runbook',
-    prompt:
-      'Check the service health of vector-pipeline and slack-events-gateway, and summarize our rollback steps.',
-    tag: 'Service Telemetry',
-  },
-  {
-    label: 'Page On-Call + Staging Rollback',
-    prompt:
-      'Ping the on-call engineer for payments-service about elevated p95 latency and list staging rollback commands.',
-    tag: 'On-Call Dispatch',
-  },
-  {
-    label: 'API Rate Limits & Key Rotation',
-    prompt:
-      'What is the API rate limit for the Pro plan and how do I roll a compromised API key with zero downtime?',
+      'How do I set up my local dev environment on macOS with PostgreSQL 16 and pgvector?',
     tag: 'Runbook Retrieval',
+  },
+  {
+    label: 'Out-of-Domain Gate',
+    prompt: "What is Friday's cafeteria lunch menu?",
+    tag: '0% Hallucination',
   },
 ];
 
@@ -102,12 +89,12 @@ const SEARCH_MODES: {
   {
     id: 'vector_only',
     label: 'Dense Vector Only',
-    shortDesc: 'Pure cosine similarity (gemini-embedding-2-preview)',
+    shortDesc: 'Pure cosine similarity (gemini-embedding-2)',
   },
   {
     id: 'bm25_lexical',
     label: 'BM25 Lexical',
-    shortDesc: 'Okapi BM25 (k1=1.5, b=0.75) exact token matching',
+    shortDesc: 'Okapi BM25 (k₁=1.5, b=0.75) exact token matching',
   },
 ];
 
@@ -149,10 +136,12 @@ export function PlaygroundPanel({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    scrollContainerRef.current?.scrollTo({
-      top: scrollContainerRef.current.scrollHeight,
-      behavior: 'smooth',
-    });
+    if (messages.length > 1 || loading) {
+      scrollContainerRef.current?.scrollTo({
+        top: scrollContainerRef.current.scrollHeight,
+        behavior: 'smooth',
+      });
+    }
   }, [messages, loading]);
 
   const submitQuestion = async (rawQuery: string) => {
@@ -266,7 +255,7 @@ export function PlaygroundPanel({
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Main Chat Viewport */}
-      <div className="lg:col-span-8 flex h-[calc(100vh-10.5rem)] min-h-[580px] flex-col rounded-xl border border-slate-800 bg-slate-900/40">
+      <div className="lg:col-span-8 min-w-0 flex h-[calc(100vh-10.5rem)] min-h-[580px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/40">
         {/* Top Control Bar: Search Mode + Cache Bypass */}
         <div className="flex flex-col gap-3 border-b border-slate-800 px-5 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -518,12 +507,12 @@ export function PlaygroundPanel({
                               key={`${tc.toolName}-${idx}`}
                               className="border-t border-slate-800/80 pt-2 first:border-t-0 first:pt-0 text-[11px] space-y-1"
                             >
-                              <div className="flex items-center justify-between text-slate-300">
-                                <span className="font-mono font-semibold text-white">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300">
+                                <span className="min-w-0 break-all font-mono font-semibold text-white">
                                   {idx + 1}. {tc.toolName}(
                                   {JSON.stringify(tc.args)})
                                 </span>
-                                <span className="font-mono text-emerald-400 tabular-nums">
+                                <span className="font-mono text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
                                   EXECUTED · {tc.durationMs}ms
                                 </span>
                               </div>
@@ -621,14 +610,14 @@ export function PlaygroundPanel({
         </form>
       </div>
 
-      {/* Right Column: Starter Prompts & Phase 2 Architecture Notes */}
-      <div className="lg:col-span-4 space-y-6">
+      {/* Right Column: Starter Prompts & Architecture Notes */}
+      <div className="lg:col-span-4 min-w-0 space-y-6">
         <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
           <h3 className="font-display text-sm font-semibold text-white">
-            Hybrid RAG &amp; Agentic Tool Inquiries
+            Try 3 Demo Queries
           </h3>
           <p className="text-xs text-slate-400">
-            Test exact error-code lexical matching (`BM25`) fused with `pgvector` embeddings and live Gemini function calling.
+            Test exact error-code lexical matching (<code>BM25</code>) fused with <code>pgvector</code> embeddings and the abstention gate.
           </p>
           <div className="space-y-2 pt-1">
             {STARTER_PROMPTS.map((item) => (
@@ -639,9 +628,11 @@ export function PlaygroundPanel({
                 onClick={() => submitQuestion(item.prompt)}
                 className="w-full rounded-lg border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-left text-xs text-slate-300 transition-colors hover:border-emerald-500/50 hover:text-white disabled:opacity-50 cursor-pointer space-y-1"
               >
-                <div className="flex items-center justify-between text-[11px] text-emerald-400 font-mono">
-                  <span>{item.label}</span>
-                  <span>{item.tag}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-400 font-mono">
+                  <span className="min-w-0 font-semibold">{item.label}</span>
+                  <span className="text-slate-400 whitespace-nowrap shrink-0">
+                    {item.tag}
+                  </span>
                 </div>
                 <p className="text-slate-200">{item.prompt}</p>
               </button>
@@ -651,17 +642,17 @@ export function PlaygroundPanel({
 
         <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3">
           <h3 className="font-display text-sm font-semibold text-white">
-            Phase 2 Advanced RAG Architecture
+            Hybrid RAG Architecture
           </h3>
           <ol className="space-y-2.5 text-xs text-slate-300">
             <li>
-              <strong className="text-white">01. Hybrid RRF Retrieval:</strong> Combines dense cosine similarity with Okapi BM25 ($k_1=1.5, b=0.75$) and exact identifier boosting (`ENG-1042`, `ERR_*`).
+              <strong className="text-white">01. Hybrid RRF Retrieval:</strong> Combines dense cosine similarity with Okapi BM25 (k₁=1.5, b=0.75) and exact identifier boosting (<code>ENG-1042</code>, <code>ERR_*</code>).
             </li>
             <li>
-              <strong className="text-white">02. Structured Tool Calling:</strong> Equips `gemini-3.8-flash` with `fetchJiraTicket`, `inspectGithubPullRequest`, `checkServiceHealth`, and `pingOnCallEngineer`.
+              <strong className="text-white">02. Structured Tool Calling:</strong> Equips <code>gemini-3.8-flash</code> with <code>fetchJiraTicket</code>, <code>inspectGithubPullRequest</code>, <code>checkServiceHealth</code>, and <code>pingOnCallEngineer</code>.
             </li>
             <li>
-              <strong className="text-white">03. Mode-Aware Semantic Cache:</strong> Caches synthesized answers and tool invocations keyed by normalized embedding + retrieval mode.
+              <strong className="text-white">03. Abstention &amp; Cache Gate:</strong> Refuses out-of-domain queries below confidence threshold (τ=0.26) and isolates cached answers by RBAC tier.
             </li>
           </ol>
         </div>

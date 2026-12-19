@@ -42,7 +42,10 @@ export function DashboardPanel({
   const [quickTitle, setQuickTitle] = useState('');
   const [quickContent, setQuickContent] = useState('');
   const [ingesting, setIngesting] = useState(false);
-  const [ingestNotice, setIngestNotice] = useState<string | null>(null);
+  const [ingestNotice, setIngestNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const handleQuickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -69,13 +72,16 @@ export function DashboardPanel({
       });
       setQuickTitle('');
       setQuickContent('');
-      setIngestNotice(
-        'Document chunked, embedded via Gemini, and added to knowledge base.'
-      );
+      setIngestNotice({
+        type: 'success',
+        text: 'Document chunked, embedded via Gemini, and added to knowledge base.',
+      });
     } catch (err: unknown) {
-      setIngestNotice(
-        err instanceof Error ? err.message : 'Failed to ingest document.'
-      );
+      setIngestNotice({
+        type: 'error',
+        text:
+          err instanceof Error ? err.message : 'Failed to ingest document.',
+      });
     } finally {
       setIngesting(false);
     }
@@ -146,7 +152,7 @@ export function DashboardPanel({
         {/* Left: Recent Mentorship Inquiries */}
         <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-slate-900/40 p-6 flex flex-col justify-between space-y-4">
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-base font-semibold text-white">
                   Recent Mentorship Inquiries
@@ -158,7 +164,7 @@ export function DashboardPanel({
               <button
                 type="button"
                 onClick={() => onNavigateTab('logs')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 View All Telemetry
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -166,37 +172,43 @@ export function DashboardPanel({
             </div>
 
             <div className="divide-y divide-slate-800/80">
-              {recentLogs.slice(0, 6).map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-start justify-between gap-4 py-3 first:pt-0 last:pb-0 text-xs"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="truncate font-medium text-white">
-                      {item.query}
-                    </p>
-                    <p className="text-slate-400">
-                      <span>{item.userHandle}</span>
-                      <span className="mx-1.5" aria-hidden="true">
-                        ·
-                      </span>
-                      <span>{item.channel}</span>
-                      <span className="mx-1.5" aria-hidden="true">
-                        ·
-                      </span>
-                      <span>
-                        {item.sources[0] || 'No source matched'}
-                      </span>
-                    </p>
-                  </div>
-                  <div className="text-right font-mono tabular-nums shrink-0">
-                    <p className="text-emerald-400">{item.confidence}%</p>
-                    <p className="text-[11px] text-slate-400">
-                      {item.latencyMs}ms
-                    </p>
-                  </div>
+              {recentLogs.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+                  No queries logged yet for your current RBAC role. Try one of the starter prompts in the RAG Playground.
                 </div>
-              ))}
+              ) : (
+                recentLogs.slice(0, 6).map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-start justify-between gap-4 py-3 first:pt-0 last:pb-0 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="truncate font-medium text-white">
+                        {item.query}
+                      </p>
+                      <p className="truncate text-slate-400">
+                        <span>{item.userHandle}</span>
+                        <span className="mx-1.5" aria-hidden="true">
+                          ·
+                        </span>
+                        <span>{item.channel}</span>
+                        <span className="mx-1.5" aria-hidden="true">
+                          ·
+                        </span>
+                        <span>
+                          {item.sources[0] || 'No source matched'}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="text-right font-mono tabular-nums shrink-0">
+                      <p className="text-emerald-400">{item.confidence}%</p>
+                      <p className="text-[11px] text-slate-400">
+                        {item.latencyMs}ms
+                      </p>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
 
@@ -291,7 +303,15 @@ export function DashboardPanel({
           </button>
 
           {ingestNotice && (
-            <p className="text-xs text-emerald-400">{ingestNotice}</p>
+            <p
+              className={`text-xs ${
+                ingestNotice.type === 'error'
+                  ? 'text-red-300'
+                  : 'text-emerald-400'
+              }`}
+            >
+              {ingestNotice.text}
+            </p>
           )}
         </form>
       </section>
@@ -312,23 +332,29 @@ export function DashboardPanel({
             </button>
           </div>
           <div className="divide-y divide-slate-800/80 text-xs">
-            {recentDocuments.map((doc) => (
-              <div
-                key={doc.id}
-                className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0"
-              >
-                <div className="min-w-0 pr-3">
-                  <p className="truncate font-medium text-white">{doc.title}</p>
-                  <p className="text-slate-400">
-                    {doc.sourceType.toUpperCase()} · {doc.chunkCount} chunks
-                  </p>
-                </div>
-                <span className="inline-flex items-center gap-1 text-emerald-400 shrink-0">
-                  <Check className="h-3.5 w-3.5" />
-                  {doc.status}
-                </span>
+            {recentDocuments.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-slate-400">
+                No indexed runbooks visible for your current RBAC tier yet.
               </div>
-            ))}
+            ) : (
+              recentDocuments.map((doc) => (
+                <div
+                  key={doc.id}
+                  className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0"
+                >
+                  <div className="min-w-0 pr-3">
+                    <p className="truncate font-medium text-white">{doc.title}</p>
+                    <p className="text-slate-400">
+                      {doc.sourceType.toUpperCase()} · {doc.chunkCount} chunks
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-emerald-400 shrink-0">
+                    <Check className="h-3.5 w-3.5" />
+                    {doc.status}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         </div>
 

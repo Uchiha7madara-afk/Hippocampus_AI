@@ -45,6 +45,11 @@ import { SlackSimulatorPanel } from './components/SlackSimulatorPanel.tsx';
 import { QueryLogsPanel } from './components/QueryLogsPanel.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { TelemetryDrawer } from './components/TelemetryDrawer.tsx';
+import {
+  friendlyNetworkError,
+  friendlyStatusMessage,
+  safeReadJson,
+} from './lib/api-client.ts';
 
 const NAV_ITEMS: {
   id: WorkspaceTab;
@@ -116,11 +121,11 @@ function HippocampusShell() {
   const [playgroundPrompt, setPlaygroundPrompt] = useState<string | null>(null);
 
   const [stats, setStats] = useState<DashboardStats>({
-    totalDocuments: 7,
-    totalChunks: 9,
-    totalQueries: 5,
-    avgConfidence: 94.8,
-    avgLatencyMs: 862,
+    totalDocuments: 0,
+    totalChunks: 0,
+    totalQueries: 0,
+    avgConfidence: 0,
+    avgLatencyMs: 0,
     cachedQueriesCount: 0,
   });
   const [documents, setDocuments] = useState<IndexedDocument[]>([]);
@@ -152,45 +157,72 @@ function HippocampusShell() {
         authFetch('/api/connectors'),
       ]);
 
+      let firstWarning: string | null = null;
+      const trackFailure = (res: Response, fallbackMsg: string) => {
+        if (!res.ok && res.status !== 401 && !firstWarning) {
+          firstWarning = friendlyStatusMessage(res.status, null, fallbackMsg);
+        }
+      };
+
       if (overviewRes.ok) {
-        const overviewData = (await overviewRes.json()) as OverviewPayload;
-        setStats(overviewData.stats);
-        setSettings(overviewData.settings);
+        const { data: overviewData } =
+          await safeReadJson<OverviewPayload>(overviewRes);
+        if (overviewData) {
+          setStats(overviewData.stats);
+          setSettings(overviewData.settings);
+        }
+      } else {
+        trackFailure(
+          overviewRes,
+          'Workspace metrics are waking up. Please retry in a few seconds.'
+        );
       }
 
       if (docsRes.ok) {
-        const docsData = (await docsRes.json()) as {
+        const { data: docsData } = await safeReadJson<{
           documents: IndexedDocument[];
-        };
-        setDocuments(docsData.documents);
+        }>(docsRes);
+        if (docsData?.documents) setDocuments(docsData.documents);
+      } else {
+        trackFailure(docsRes, 'Unable to load indexed documents right now.');
       }
 
       if (logsRes.ok) {
-        const logsData = (await logsRes.json()) as { logs: QueryLogItem[] };
-        setLogs(logsData.logs);
+        const { data: logsData } = await safeReadJson<{
+          logs: QueryLogItem[];
+        }>(logsRes);
+        if (logsData?.logs) setLogs(logsData.logs);
+      } else {
+        trackFailure(logsRes, 'Unable to load query telemetry right now.');
       }
 
       if (telemetryRes.ok) {
-        const telemetryData = (await telemetryRes.json()) as TelemetryPayload;
-        setTelemetry(telemetryData);
+        const { data: telemetryData } =
+          await safeReadJson<TelemetryPayload>(telemetryRes);
+        if (telemetryData) setTelemetry(telemetryData);
       }
 
       if (onboardingRes.ok) {
-        const onboardingData =
-          (await onboardingRes.json()) as OnboardingPayload;
-        setOnboarding(onboardingData);
+        const { data: onboardingData } =
+          await safeReadJson<OnboardingPayload>(onboardingRes);
+        if (onboardingData) setOnboarding(onboardingData);
       }
 
       if (connectorsRes.ok) {
-        const connectorsData =
-          (await connectorsRes.json()) as ConnectorsOverviewPayload;
-        setConnectors(connectorsData);
+        const { data: connectorsData } =
+          await safeReadJson<ConnectorsOverviewPayload>(connectorsRes);
+        if (connectorsData) setConnectors(connectorsData);
+      }
+
+      if (firstWarning) {
+        setApiError(firstWarning);
       }
     } catch (err: unknown) {
       setApiError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load workspace telemetry.'
+        friendlyNetworkError(
+          err,
+          'Workspace API is waking up or temporarily unreachable. Please retry in a few seconds.'
+        )
       );
     } finally {
       setLoadingData(false);
@@ -227,9 +259,15 @@ function HippocampusShell() {
       method: 'POST',
       body: JSON.stringify(params),
     });
-    const data = await res.json();
+    const { data } = await safeReadJson<{ error?: string }>(res);
     if (!res.ok) {
-      throw new Error(data.error || 'Failed to update onboarding milestone.');
+      throw new Error(
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'Failed to update onboarding milestone.'
+        )
+      );
     }
     await refreshWorkspaceData();
   };
@@ -248,9 +286,15 @@ function HippocampusShell() {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const { data } = await safeReadJson<{ error?: string }>(res);
     if (!res.ok) {
-      throw new Error(data.error || 'Failed to create onboarding milestone.');
+      throw new Error(
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'Failed to create onboarding milestone.'
+        )
+      );
     }
     await refreshWorkspaceData();
   };
@@ -266,9 +310,15 @@ function HippocampusShell() {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const { data } = await safeReadJson<{ error?: string }>(res);
     if (!res.ok) {
-      throw new Error(data.error || 'Failed to ingest document.');
+      throw new Error(
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'Failed to ingest document.'
+        )
+      );
     }
     await refreshWorkspaceData();
   };
@@ -278,8 +328,14 @@ function HippocampusShell() {
       method: 'DELETE',
     });
     if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error || 'Failed to delete document.');
+      const { data } = await safeReadJson<{ error?: string }>(res);
+      throw new Error(
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'Failed to delete document.'
+        )
+      );
     }
     await refreshWorkspaceData();
   };
@@ -309,9 +365,27 @@ function HippocampusShell() {
         searchMode,
       }),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'RAG query failed.');
+    const { data } = await safeReadJson<{
+      error?: string;
+      answer: string;
+      sources: string[];
+      confidence: number;
+      latencyMs: number;
+      cacheHit?: boolean;
+      totalTokens?: number;
+      searchMode?: HybridSearchMode;
+      toolCalls?: AgentToolInvocation[];
+      pendingConfirmations?: PendingToolConfirmation[];
+      chunks: RetrievedChunkPreview[];
+    }>(res);
+    if (!res.ok || !data) {
+      throw new Error(
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'The mentor service is waking up or temporarily unavailable. Please retry in a few seconds.'
+        )
+      );
     }
     await refreshWorkspaceData();
     return data;
@@ -328,14 +402,21 @@ function HippocampusShell() {
         confirmationToken: confirmation.confirmationToken,
       }),
     });
-    const data = await res.json();
-    if (!res.ok || !data.invocation) {
+    const { data } = await safeReadJson<{
+      error?: string;
+      invocation?: AgentToolInvocation;
+    }>(res);
+    if (!res.ok || !data?.invocation) {
       throw new Error(
-        data.error || 'Failed to execute confirmed agentic tool.'
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'Failed to execute confirmed agentic tool.'
+        )
       );
     }
     await refreshWorkspaceData();
-    return data.invocation as AgentToolInvocation;
+    return data.invocation;
   };
 
   const handleTriggerSlackEvent = async (payload: {
@@ -369,20 +450,36 @@ function HippocampusShell() {
         },
       }),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Slack event dispatch failed.');
+    const { data } = await safeReadJson<{
+      error?: string;
+      status?: string;
+      ackLatencyMs?: number;
+      reply?: string;
+      sources?: string[];
+      confidence?: number;
+      latencyMs?: number;
+      cacheHit?: boolean;
+      totalTokens?: number;
+    }>(res);
+    if (!res.ok || !data) {
+      throw new Error(
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'Slack event dispatch failed. Please retry shortly.'
+        )
+      );
     }
     await refreshWorkspaceData();
     return {
-      status: data.status as string | undefined,
-      ackLatencyMs: data.ackLatencyMs as number | undefined,
-      reply: data.reply as string,
-      sources: (data.sources || []) as string[],
-      confidence: (data.confidence || 95) as number,
-      latencyMs: (data.latencyMs || 12) as number,
-      cacheHit: data.cacheHit as boolean | undefined,
-      totalTokens: data.totalTokens as number | undefined,
+      status: data.status,
+      ackLatencyMs: data.ackLatencyMs,
+      reply: data.reply || 'Event acknowledged.',
+      sources: data.sources || [],
+      confidence: data.confidence ?? 0,
+      latencyMs: data.latencyMs || 12,
+      cacheHit: data.cacheHit,
+      totalTokens: data.totalTokens,
     };
   };
 
@@ -395,9 +492,13 @@ function HippocampusShell() {
       body: JSON.stringify({ enabled }),
     });
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
+      const { data } = await safeReadJson<{ error?: string }>(res);
       setApiError(
-        data.error || 'RBAC Forbidden: Unable to modify agent setting.'
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'RBAC Forbidden: Unable to modify agent setting.'
+        )
       );
       await refreshWorkspaceData();
     }
@@ -406,8 +507,14 @@ function HippocampusShell() {
   const handlePurgeCache = async () => {
     const res = await authFetch('/api/cache', { method: 'DELETE' });
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setApiError(data.error || 'Failed to purge cache.');
+      const { data } = await safeReadJson<{ error?: string }>(res);
+      setApiError(
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'Failed to purge cache.'
+        )
+      );
     }
     await refreshWorkspaceData();
   };
@@ -422,16 +529,25 @@ function HippocampusShell() {
       method: 'POST',
       body: JSON.stringify({ reason }),
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
+    const { data } = await safeReadJson<{
+      error?: string;
+      logs?: QueryLogItem[];
+      auditedAt?: string;
+      reason?: string;
+    }>(res);
+    if (!res.ok || !data) {
       throw new Error(
-        data.error || 'Audited break-glass query log access denied.'
+        friendlyStatusMessage(
+          res.status,
+          data?.error,
+          'Audited break-glass query log access denied.'
+        )
       );
     }
     return {
-      logs: (data.logs || []) as QueryLogItem[],
-      auditedAt: (data.auditedAt || new Date().toISOString()) as string,
-      reason: (data.reason || reason) as string,
+      logs: data.logs || [],
+      auditedAt: data.auditedAt || new Date().toISOString(),
+      reason: data.reason || reason,
     };
   };
 
@@ -546,26 +662,26 @@ function HippocampusShell() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex flex-1 flex-col lg:pl-64">
-        {/* Top Workspace Header with RBAC Role Switcher */}
+      <div className="flex min-w-0 flex-1 flex-col lg:pl-64">
+        {/* Top Workspace Header */}
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-800 bg-[#090D16]/90 px-6 backdrop-blur-md">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
+          <div className="flex min-w-0 items-center gap-2 text-xs text-slate-400">
             <button
               type="button"
               onClick={() => setMode('landing')}
-              className="hover:text-white transition-colors cursor-pointer"
+              className="hover:text-white transition-colors shrink-0 cursor-pointer"
             >
               Hippocampus
             </button>
             <span aria-hidden="true">/</span>
-            <span>Console</span>
+            <span className="shrink-0">Console</span>
             <span aria-hidden="true">/</span>
-            <span className="font-medium text-white">
+            <span className="truncate font-medium text-white">
               {currentHeader.title}
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">
             {/* Mobile Tab Selector */}
             <select
               value={activeTab}
@@ -582,7 +698,7 @@ function HippocampusShell() {
 
             {/* Server-Verified RBAC Role Badge (read-only; enforced strictly by backend DB) */}
             <div
-              className="hidden sm:inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs"
+              className="hidden sm:inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs whitespace-nowrap shrink-0"
               aria-label="Verified RBAC Role"
             >
               <Shield className="h-3.5 w-3.5 text-emerald-400" />
@@ -592,38 +708,51 @@ function HippocampusShell() {
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                refreshWorkspaceData();
-                setTelemetryDrawerOpen(true);
-              }}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Observability &amp; Security
-            </button>
-
-            {activeTab !== 'sources' ? (
+            {user && (
               <button
                 type="button"
-                onClick={() => setActiveTab('sources')}
-                className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => {
+                  refreshWorkspaceData();
+                  setTelemetryDrawerOpen(true);
+                }}
+                className="hidden md:inline-flex rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Ingest Document
+                Observability &amp; Security
               </button>
+            )}
+
+            {user ? (
+              activeTab !== 'sources' ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('sources')}
+                  className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Ingest Document
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('playground')}
+                  className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Test in Playground
+                </button>
+              )
             ) : (
               <button
                 type="button"
-                onClick={() => setActiveTab('playground')}
-                className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={signInWithGoogle}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Test in Playground
+                <LogIn className="h-3.5 w-3.5" />
+                Sign In
               </button>
             )}
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8 space-y-6">
+        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-6 py-8 space-y-6">
           <div className="space-y-1">
             <h1 className="font-display text-2xl font-bold tracking-tight text-white">
               {currentHeader.title}
@@ -633,106 +762,158 @@ function HippocampusShell() {
             </p>
           </div>
 
-          {!user && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
-              <span>
-                Protected workspace APIs require verified Firebase authentication. Sign in to load your RBAC-scoped knowledge base and onboarding track.
-              </span>
+          {(apiError || authError) && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-center justify-between gap-3">
+              <span>{apiError || authError}</span>
               <button
                 type="button"
-                onClick={signInWithGoogle}
-                className="inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 font-semibold text-slate-950 hover:bg-slate-200 cursor-pointer"
+                onClick={() => {
+                  setApiError(null);
+                  if (user) void refreshWorkspaceData();
+                }}
+                className="text-xs font-medium text-amber-100 underline underline-offset-2 hover:text-white shrink-0 cursor-pointer"
               >
-                <LogIn className="h-3.5 w-3.5" />
-                Sign In with Google
+                Retry
               </button>
             </div>
           )}
 
-          {(apiError || authError) && (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
-              {apiError || authError}
-            </div>
+          {!user ? (
+            <section className="rounded-2xl border border-slate-800 bg-slate-900/50 p-8 sm:p-10">
+              <div className="mx-auto max-w-2xl space-y-6 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                  <Shield className="h-6 w-6" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+                    Sign in to enter the Hippocampus Console
+                  </h2>
+                  <p className="text-sm leading-relaxed text-slate-300">
+                    Protected workspace APIs require verified Firebase authentication. Sign in to load your RBAC-scoped knowledge base, hybrid RAG playground, and engineering onboarding track.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={signInWithGoogle}
+                    className="inline-flex items-center gap-2 rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LogIn className="h-4 w-4" />
+                    Sign In with Google
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('landing')}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-5 py-2.5 text-sm font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    Back to Overview
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 pt-6 border-t border-slate-800 sm:grid-cols-3 text-left text-xs">
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
+                    <p className="font-semibold text-white">Pre-Retrieval RBAC</p>
+                    <p className="text-slate-400">
+                      Every document chunk and query log is filtered by your verified Engineer, Manager, or Admin tier before synthesis.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
+                    <p className="font-semibold text-white">Hybrid RRF + Gate</p>
+                    <p className="text-slate-400">
+                      Combines dense vector search and Okapi BM25 with an abstention gate that refuses out-of-domain questions.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
+                    <p className="font-semibold text-white">Incremental Drive Auth</p>
+                    <p className="text-slate-400">
+                      Basic login requests identity only; Google Drive scopes are requested later only if you connect Docs sync.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : (
+            <ErrorBoundary
+              scope={currentHeader.title}
+              onReset={refreshWorkspaceData}
+            >
+              {activeTab === 'dashboard' && (
+                <DashboardPanel
+                  stats={stats}
+                  recentDocuments={documents.slice(0, 6)}
+                  recentLogs={logs.slice(0, 8)}
+                  settings={settings}
+                  onNavigateTab={setActiveTab}
+                  onQuickIngest={handleIngestDocument}
+                  onToggleSetting={handleToggleSetting}
+                />
+              )}
+
+              {activeTab === 'onboarding' && (
+                <OnboardingPanel
+                  onboarding={onboarding}
+                  documents={documents}
+                  activeRole={activeRole}
+                  loading={loadingData}
+                  onToggleMilestone={handleToggleOnboardingMilestone}
+                  onCreateTrack={handleCreateOnboardingTrack}
+                  onAskMentorInPlayground={handleAskMentorInPlayground}
+                />
+              )}
+
+              {activeTab === 'connectors' && (
+                <ConnectorsPanel
+                  connectors={connectors}
+                  activeRole={activeRole}
+                  googleAccessToken={googleAccessToken}
+                  onConnectGoogleWorkspace={connectGoogleWorkspace}
+                  onRefreshAll={refreshWorkspaceData}
+                  authFetch={authFetch}
+                  onNavigateSources={() => setActiveTab('sources')}
+                />
+              )}
+
+              {activeTab === 'sources' && (
+                <SourcesPanel
+                  documents={documents}
+                  loading={loadingData}
+                  activeRole={activeRole}
+                  onIngestDocument={handleIngestDocument}
+                  onDeleteDocument={handleDeleteDocument}
+                />
+              )}
+
+              {activeTab === 'playground' && (
+                <PlaygroundPanel
+                  initialQuery={playgroundPrompt}
+                  onClearInitialQuery={() => setPlaygroundPrompt(null)}
+                  onSendQuery={handleSendPlaygroundQuery}
+                  onConfirmTool={handleConfirmToolExecution}
+                />
+              )}
+
+              {activeTab === 'slack' && (
+                <SlackSimulatorPanel
+                  onTriggerSlackEvent={handleTriggerSlackEvent}
+                />
+              )}
+
+              {activeTab === 'logs' && (
+                <QueryLogsPanel
+                  logs={logs}
+                  loading={loadingData}
+                  activeRole={activeRole}
+                  onRequestBreakGlass={
+                    activeRole === 'Admin'
+                      ? handleRequestQueryLogBreakGlass
+                      : undefined
+                  }
+                />
+              )}
+            </ErrorBoundary>
           )}
-
-          <ErrorBoundary
-            scope={currentHeader.title}
-            onReset={refreshWorkspaceData}
-          >
-            {activeTab === 'dashboard' && (
-              <DashboardPanel
-                stats={stats}
-                recentDocuments={documents.slice(0, 6)}
-                recentLogs={logs.slice(0, 8)}
-                settings={settings}
-                onNavigateTab={setActiveTab}
-                onQuickIngest={handleIngestDocument}
-                onToggleSetting={handleToggleSetting}
-              />
-            )}
-
-            {activeTab === 'onboarding' && (
-              <OnboardingPanel
-                onboarding={onboarding}
-                documents={documents}
-                activeRole={activeRole}
-                loading={loadingData}
-                onToggleMilestone={handleToggleOnboardingMilestone}
-                onCreateTrack={handleCreateOnboardingTrack}
-                onAskMentorInPlayground={handleAskMentorInPlayground}
-              />
-            )}
-
-            {activeTab === 'connectors' && (
-              <ConnectorsPanel
-                connectors={connectors}
-                activeRole={activeRole}
-                googleAccessToken={googleAccessToken}
-                onConnectGoogleWorkspace={connectGoogleWorkspace}
-                onRefreshAll={refreshWorkspaceData}
-                authFetch={authFetch}
-                onNavigateSources={() => setActiveTab('sources')}
-              />
-            )}
-
-            {activeTab === 'sources' && (
-              <SourcesPanel
-                documents={documents}
-                loading={loadingData}
-                activeRole={activeRole}
-                onIngestDocument={handleIngestDocument}
-                onDeleteDocument={handleDeleteDocument}
-              />
-            )}
-
-            {activeTab === 'playground' && (
-              <PlaygroundPanel
-                initialQuery={playgroundPrompt}
-                onClearInitialQuery={() => setPlaygroundPrompt(null)}
-                onSendQuery={handleSendPlaygroundQuery}
-                onConfirmTool={handleConfirmToolExecution}
-              />
-            )}
-
-            {activeTab === 'slack' && (
-              <SlackSimulatorPanel
-                onTriggerSlackEvent={handleTriggerSlackEvent}
-              />
-            )}
-
-            {activeTab === 'logs' && (
-              <QueryLogsPanel
-                logs={logs}
-                loading={loadingData}
-                activeRole={activeRole}
-                onRequestBreakGlass={
-                  activeRole === 'Admin'
-                    ? handleRequestQueryLogBreakGlass
-                    : undefined
-                }
-              />
-            )}
-          </ErrorBoundary>
         </main>
       </div>
 

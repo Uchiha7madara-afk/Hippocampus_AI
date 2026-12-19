@@ -308,6 +308,10 @@ export function OnboardingPanel({
             <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-400">
               Loading onboarding curriculum from PostgreSQL...
             </div>
+          ) : filteredTracks.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-400">
+              No onboarding milestones match this phase yet.
+            </div>
           ) : (
             <div className="space-y-3">
               {filteredTracks.map((track) => {
@@ -421,8 +425,8 @@ export function OnboardingPanel({
           {isManagerOrAdmin ? (
             <>
               <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
                     <h3 className="font-display text-sm font-semibold text-white">
                       Manager Cohort Visibility ({cohort.length} Engineers)
                     </h3>
@@ -455,19 +459,21 @@ export function OnboardingPanel({
                             : 'hover:bg-slate-900'
                         }`}
                       >
-                        <div className="flex items-center justify-between text-xs">
-                          <div>
-                            <span className="font-semibold text-white">
-                              {member.displayName}
-                            </span>
-                            <span className="ml-1.5 font-mono text-emerald-400">
-                              {member.userHandle}
-                            </span>
-                            <p className="text-[11px] text-slate-400">
+                        <div className="flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <p className="truncate">
+                              <span className="font-semibold text-white">
+                                {member.displayName}
+                              </span>
+                              <span className="ml-1.5 font-mono text-emerald-400">
+                                {member.userHandle}
+                              </span>
+                            </p>
+                            <p className="truncate text-[11px] text-slate-400">
                               {member.engineerRole}
                             </p>
                           </div>
-                          <div className="text-right font-mono tabular-nums">
+                          <div className="text-right font-mono tabular-nums shrink-0">
                             <span className="text-sm font-bold text-white">
                               {member.completionRate}%
                             </span>

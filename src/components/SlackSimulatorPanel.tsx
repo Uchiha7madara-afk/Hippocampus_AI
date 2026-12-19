@@ -76,6 +76,7 @@ export function SlackSimulatorPanel({
   );
   const [sending, setSending] = useState(false);
   const [copiedManifest, setCopiedManifest] = useState(false);
+  const [simulatorError, setSimulatorError] = useState<string | null>(null);
 
   const [events, setEvents] = useState<SlackThreadEvent[]>([
     {
@@ -85,7 +86,7 @@ export function SlackSimulatorPanel({
       eventType: 'app_mention',
       userText: '@Hippocampus How do I configure SSO for my team?',
       botReply:
-        'Navigate to **Workspace Settings > Security & Identity > SSO Provider**, copy the ACS URL (`https://auth.hippocampus.internal/saml/callback`) and Entity ID into Okta or Google Workspace SAML, map `email`, `firstName`, `lastName`, and `groups`, then upload your X.509 certificate [Source: Engineering Onboarding & SSO Setup Guide].',
+        'Navigate to **Workspace Settings > Security & Identity > SSO Provider**, copy the ACS URL (`https://auth.hippocampus.internal/saml/callback`) and Entity ID into your SAML 2.0 Identity Provider, map `email`, `firstName`, `lastName`, and `groups`, then upload your X.509 certificate [Source: Engineering Onboarding & SSO Setup Guide].',
       sources: ['Engineering Onboarding & SSO Setup Guide'],
       confidence: 96,
       latencyMs: 840,
@@ -101,6 +102,7 @@ export function SlackSimulatorPanel({
     if (!mentionText.trim() || sending) return;
 
     setSending(true);
+    setSimulatorError(null);
     try {
       const formattedText = mentionText.includes('@Hippocampus')
         ? mentionText.trim()
@@ -135,6 +137,12 @@ export function SlackSimulatorPanel({
         ...prev,
       ]);
       setMentionText('');
+    } catch (err: unknown) {
+      setSimulatorError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to dispatch Slack mention event right now. Please retry.'
+      );
     } finally {
       setSending(false);
     }
@@ -143,6 +151,7 @@ export function SlackSimulatorPanel({
   const handleSimulateMemberJoined = async () => {
     if (sending) return;
     setSending(true);
+    setSimulatorError(null);
     try {
       const result = await onTriggerSlackEvent({
         type: 'member_joined_channel',
@@ -171,6 +180,12 @@ export function SlackSimulatorPanel({
         },
         ...prev,
       ]);
+    } catch (err: unknown) {
+      setSimulatorError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to simulate member join event right now. Please retry.'
+      );
     } finally {
       setSending(false);
     }
@@ -179,6 +194,7 @@ export function SlackSimulatorPanel({
   const handleSimulateTimeoutRetry = async () => {
     if (sending) return;
     setSending(true);
+    setSimulatorError(null);
     try {
       const result = await onTriggerSlackEvent({
         type: 'app_mention',
@@ -210,22 +226,39 @@ export function SlackSimulatorPanel({
         },
         ...prev,
       ]);
+    } catch (err: unknown) {
+      setSimulatorError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to simulate retry deduplication right now. Please retry.'
+      );
     } finally {
       setSending(false);
     }
   };
 
   const copyManifest = async () => {
-    await navigator.clipboard.writeText(SLACK_MANIFEST_YAML);
-    setCopiedManifest(true);
-    setTimeout(() => setCopiedManifest(false), 2000);
+    try {
+      await navigator.clipboard.writeText(SLACK_MANIFEST_YAML);
+      setCopiedManifest(true);
+      setTimeout(() => setCopiedManifest(false), 2000);
+    } catch {
+      setSimulatorError(
+        'Clipboard access was blocked by the browser. Select and copy the manifest manually below.'
+      );
+    }
   };
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Left: Live Slack Events API Simulator */}
-      <div className="lg:col-span-7 space-y-6">
+      <div className="lg:col-span-7 min-w-0 space-y-6">
         <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 space-y-4">
+          {simulatorError && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+              {simulatorError}
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-base font-semibold text-white">
@@ -346,11 +379,11 @@ export function SlackSimulatorPanel({
               </div>
 
               <div className="rounded-lg border border-slate-800 bg-slate-950/90 p-4 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-emerald-400">
                     Hippocampus Bot (Thread Reply)
                   </span>
-                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">
                     {ev.cacheHit
                       ? 'Cache Hit (0 tokens)'
                       : `LLM (${ev.totalTokens ?? 0} tokens)`}{' '}

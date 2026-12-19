@@ -6,6 +6,9 @@ import {
   Database,
 } from 'lucide-react';
 import { AgentSettingItem, WorkspaceTab } from '../types/app.ts';
+import heroArchitectureImg from '../assets/images/hero_knowledge_architecture_1794320768147.jpg';
+import bentoWorkflowImg from '../assets/images/bento_slack_workflow_1794320770323.jpg';
+import bentoVectorImg from '../assets/images/bento_vector_indexing_1794320768741.jpg';
 
 interface LandingViewProps {
   onEnterWorkspace: (initialTab?: WorkspaceTab) => void;
@@ -13,12 +16,9 @@ interface LandingViewProps {
   onToggleSetting: (key: string, enabled: boolean) => Promise<void>;
 }
 
-const HERO_IMAGE =
-  '/src/assets/images/hero_knowledge_architecture_1794320768147.jpg';
-const BENTO_WORKFLOW_IMAGE =
-  '/src/assets/images/bento_slack_workflow_1794320770323.jpg';
-const BENTO_VECTOR_IMAGE =
-  '/src/assets/images/bento_vector_indexing_1794320768741.jpg';
+const HERO_IMAGE = heroArchitectureImg;
+const BENTO_WORKFLOW_IMAGE = bentoWorkflowImg;
+const BENTO_VECTOR_IMAGE = bentoVectorImg;
 
 const EMPIRICAL_METRICS = [
   {
@@ -148,7 +148,7 @@ export function LandingView({
   };
 
   return (
-    <div className="min-h-screen bg-[#090D16] text-slate-100">
+    <div className="min-h-screen overflow-x-hidden bg-[#090D16] text-slate-100">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090D16]/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-6">
@@ -623,7 +623,7 @@ export function LandingView({
               className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3"
             >
               <div className="space-y-2">
-                <p className="font-mono text-2xl font-bold text-white tabular-nums">
+                <p className="font-mono text-xl xl:text-2xl font-bold text-white tabular-nums whitespace-nowrap">
                   {item.value}
                 </p>
                 <p className="font-display text-sm font-semibold text-emerald-400">

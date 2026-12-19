@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { SafeMarkdown } from './SafeMarkdown';
 import { Lock, Search, ShieldAlert, Unlock, Wrench } from 'lucide-react';
 import { QueryLogItem, RbacRole } from '../types/app.ts';
@@ -40,6 +40,19 @@ export function QueryLogsPanel({
   const [selectedLog, setSelectedLog] = useState<QueryLogItem | null>(
     displayedLogs[0] ?? null
   );
+
+  useEffect(() => {
+    if (displayedLogs.length === 0) {
+      if (selectedLog !== null) setSelectedLog(null);
+      return;
+    }
+    if (
+      !selectedLog ||
+      !displayedLogs.some((item) => item.id === selectedLog.id)
+    ) {
+      setSelectedLog(displayedLogs[0]);
+    }
+  }, [displayedLogs, selectedLog]);
 
   const hasRedactedEntries = displayedLogs.some((l) => l.redacted);
 
@@ -226,7 +239,7 @@ export function QueryLogsPanel({
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-8 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/40">
+        <div className="lg:col-span-8 min-w-0 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/40">
           <table className="w-full min-w-[780px] text-left">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-900/80 text-xs font-medium text-slate-400">

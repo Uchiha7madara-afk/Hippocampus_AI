@@ -15,6 +15,11 @@ import {
   GoogleDriveDocCandidate,
   RbacRole,
 } from '../types/app.ts';
+import {
+  friendlyNetworkError,
+  friendlyStatusMessage,
+  safeReadJson,
+} from '../lib/api-client.ts';
 
 interface ConnectorsPanelProps {
   connectors: ConnectorsOverviewPayload | null;
@@ -106,22 +111,26 @@ export function ConnectorsPanel({
     setLoadingDriveFiles(true);
     try {
       const res = await authFetch('/api/connectors/gdrive/files');
-      const data = await res.json();
-      if (res.ok && Array.isArray(data.files)) {
+      const { data } = await safeReadJson<{
+        error?: string;
+        files?: GoogleDriveDocCandidate[];
+      }>(res);
+      if (res.ok && Array.isArray(data?.files)) {
         setDriveFiles(data.files);
       } else if (!res.ok) {
         setBanner({
           type: 'error',
-          text: data.error || 'Could not list Google Drive files.',
+          text: friendlyStatusMessage(
+            res.status,
+            data?.error,
+            'Could not list Google Drive files.'
+          ),
         });
       }
     } catch (err) {
       setBanner({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Failed to fetch Google Drive files.',
+        text: friendlyNetworkError(err, 'Failed to fetch Google Drive files.'),
       });
     } finally {
       setLoadingDriveFiles(false);
@@ -138,9 +147,15 @@ export function ConnectorsPanel({
     setBanner(null);
     try {
       const res = await authFetch('/api/connectors/github/auth-url');
-      const data = await res.json();
-      if (!res.ok || !data.url) {
-        throw new Error(data.error || 'Failed to generate GitHub OAuth URL.');
+      const { data } = await safeReadJson<{ error?: string; url?: string }>(res);
+      if (!res.ok || !data?.url) {
+        throw new Error(
+          friendlyStatusMessage(
+            res.status,
+            data?.error,
+            'Failed to generate GitHub OAuth URL.'
+          )
+        );
       }
 
       const authWindow = window.open(
@@ -160,10 +175,7 @@ export function ConnectorsPanel({
     } catch (err) {
       setBanner({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Failed to initiate GitHub OAuth flow.',
+        text: friendlyNetworkError(err, 'Failed to initiate GitHub OAuth flow.'),
       });
     }
   };
@@ -175,9 +187,15 @@ export function ConnectorsPanel({
       const res = await authFetch('/api/connectors/github/disconnect', {
         method: 'POST',
       });
-      const data = await res.json();
+      const { data } = await safeReadJson<{ error?: string }>(res);
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to disconnect GitHub OAuth.');
+        throw new Error(
+          friendlyStatusMessage(
+            res.status,
+            data?.error,
+            'Failed to disconnect GitHub OAuth.'
+          )
+        );
       }
       setBanner({
         type: 'info',
@@ -187,10 +205,7 @@ export function ConnectorsPanel({
     } catch (err) {
       setBanner({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Failed to disconnect GitHub OAuth.',
+        text: friendlyNetworkError(err, 'Failed to disconnect GitHub OAuth.'),
       });
     } finally {
       setDisconnectingGithub(false);
@@ -218,9 +233,21 @@ export function ConnectorsPanel({
           accessLevel: githubAccessTier,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'GitHub repository sync failed.');
+      const { data } = await safeReadJson<{
+        error?: string;
+        filesProcessed?: number;
+        repoFullName?: string;
+        branch?: string;
+        chunksUpserted?: number;
+      }>(res);
+      if (!res.ok || !data) {
+        throw new Error(
+          friendlyStatusMessage(
+            res.status,
+            data?.error,
+            'GitHub repository sync failed.'
+          )
+        );
       }
       setBanner({
         type: 'success',
@@ -230,10 +257,7 @@ export function ConnectorsPanel({
     } catch (err) {
       setBanner({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Failed to sync GitHub repository.',
+        text: friendlyNetworkError(err, 'Failed to sync GitHub repository.'),
       });
     } finally {
       setSyncingGithub(false);
@@ -258,7 +282,7 @@ export function ConnectorsPanel({
             html_url: `https://github.com/${repoFullName.trim() || 'Uchiha7madara-afk/Hippocampus'}`,
           },
           pusher: {
-            name: 'elena-rostova',
+            name: 'ci-sync-bot',
           },
           commits: [
             {
@@ -273,14 +297,26 @@ export function ConnectorsPanel({
             {
               path: 'docs/HYBRID_RAG_PIPELINE.md',
               title: `${repoFullName.trim() || 'Uchiha7madara-afk/Hippocampus'} — docs/HYBRID_RAG_PIPELINE.md`,
-              content: `# Hybrid RAG & Webhook Auto-Sync Runbook (Commit ${simulatedSha})\n\n## Automated GitHub Push Ingestion\nWhen commits land on \`refs/heads/main\`, Hippocampus receives the signed \`X-Hub-Signature-256\` webhook payload, extracts modified Markdown and TXT documentation, splits content into 900-character chunks with 140-character overlap, and generates fresh \`gemini-embedding-2-preview\` vectors.\n\n## Reciprocal Rank Fusion Tuning\nDense vector cosine similarity and Okapi BM25 lexical scores are fused with RRF constant k=60. Error codes such as ERR_PGVECTOR_DIM_MISMATCH receive an automatic +1.8 lexical boost.`,
+              content: `# Hybrid RAG & Webhook Auto-Sync Runbook (Commit ${simulatedSha})\n\n## Automated GitHub Push Ingestion\nWhen commits land on \`refs/heads/main\`, Hippocampus receives the signed \`X-Hub-Signature-256\` webhook payload, extracts modified Markdown and TXT documentation, splits content into 900-character chunks with 140-character overlap, and generates fresh \`gemini-embedding-2\` vectors.\n\n## Reciprocal Rank Fusion Tuning\nDense vector cosine similarity and Okapi BM25 lexical scores are fused with RRF constant k=60. Error codes such as ERR_PGVECTOR_DIM_MISMATCH receive an automatic +1.8 lexical boost.`,
             },
           ],
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Webhook simulation failed.');
+      const { data } = await safeReadJson<{
+        error?: string;
+        status?: string;
+        ref?: string;
+        commitSha?: string;
+        chunksUpserted?: number;
+      }>(res);
+      if (!res.ok || !data) {
+        throw new Error(
+          friendlyStatusMessage(
+            res.status,
+            data?.error,
+            'Webhook simulation failed.'
+          )
+        );
       }
 
       if (data.status === 'skipped_non_main_branch') {
@@ -298,10 +334,10 @@ export function ConnectorsPanel({
     } catch (err) {
       setBanner({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Failed to simulate GitHub push webhook.',
+        text: friendlyNetworkError(
+          err,
+          'Failed to simulate GitHub push webhook.'
+        ),
       });
     } finally {
       setSimulatingWebhook(false);
@@ -339,9 +375,18 @@ export function ConnectorsPanel({
           accessLevel: gdriveAccessTier,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to import Google Doc.');
+      const { data } = await safeReadJson<{
+        error?: string;
+        document?: { title: string; chunksUpserted: number };
+      }>(res);
+      if (!res.ok || !data?.document) {
+        throw new Error(
+          friendlyStatusMessage(
+            res.status,
+            data?.error,
+            'Failed to import Google Doc.'
+          )
+        );
       }
       setBanner({
         type: 'success',
@@ -351,10 +396,10 @@ export function ConnectorsPanel({
     } catch (err) {
       setBanner({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Failed to import Google Drive document.',
+        text: friendlyNetworkError(
+          err,
+          'Failed to import Google Drive document.'
+        ),
       });
     } finally {
       setImportingDocId(null);
@@ -415,7 +460,7 @@ export function ConnectorsPanel({
                 <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 bg-slate-950 text-white">
                   <FolderGit2 className="h-4 w-4 text-emerald-400" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h2 className="font-display text-base font-semibold text-white">
                     GitHub Repository &amp; Webhook Connector
                   </h2>
@@ -426,7 +471,7 @@ export function ConnectorsPanel({
               </div>
 
               <span
-                className={`rounded-md border px-2 py-0.5 font-mono text-[11px] ${
+                className={`rounded-md border px-2 py-0.5 font-mono text-[11px] whitespace-nowrap shrink-0 ${
                   connectors?.githubSessionConnected
                     ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                     : 'border-slate-700 bg-slate-800 text-slate-300'
@@ -606,7 +651,7 @@ export function ConnectorsPanel({
                 <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 bg-slate-950 text-white">
                   <FileText className="h-4 w-4 text-emerald-400" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h2 className="font-display text-base font-semibold text-white">
                     Google Workspace Drive &amp; Docs Connector
                   </h2>
@@ -617,7 +662,7 @@ export function ConnectorsPanel({
               </div>
 
               <span
-                className={`rounded-md border px-2 py-0.5 font-mono text-[11px] ${
+                className={`rounded-md border px-2 py-0.5 font-mono text-[11px] whitespace-nowrap shrink-0 ${
                   googleAccessToken
                     ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                     : 'border-slate-700 bg-slate-800 text-slate-300'
@@ -669,7 +714,7 @@ export function ConnectorsPanel({
                 <span>
                   {googleAccessToken
                     ? 'Refresh Google Drive Access'
-                    : 'Sign in with Google'}
+                    : 'Connect Google Drive'}
                 </span>
               </button>
             </div>

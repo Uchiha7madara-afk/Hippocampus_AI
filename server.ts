@@ -4,8 +4,10 @@ import * as dotenv from 'dotenv';
 import { createApp } from './src/app-server.ts';
 import {
   assertSafeProductionConfig,
+  hasExplicitDatabaseConfig,
   validateRuntimeEnv,
 } from './src/lib/env.ts';
+import { ensureSeedData } from './src/db/queries.ts';
 import { emitStructuredLog } from './src/lib/logger.ts';
 
 dotenv.config();
@@ -17,7 +19,36 @@ const PORT =
   Number.isInteger(rawPort) && rawPort > 0 ? rawPort : env.PORT || 3000;
 const app = createApp();
 
+async function bootstrapDemoSeed() {
+  if (process.env.NODE_ENV === 'production' && !hasExplicitDatabaseConfig()) {
+    return;
+  }
+  try {
+    await ensureSeedData();
+    emitStructuredLog({
+      level: 'info',
+      component: 'db',
+      event: 'startup.seed_ready',
+      message:
+        'Verified idempotent demo seed data (runs only when tables are empty).',
+    });
+  } catch (error: unknown) {
+    emitStructuredLog({
+      level: 'warn',
+      component: 'db',
+      event: 'startup.seed_deferred',
+      metadata: {
+        errorType: error instanceof Error ? error.name : typeof error,
+      },
+      message:
+        'Startup seed check deferred because the database is warming up; requests will retry automatically.',
+    });
+  }
+}
+
 async function startServer() {
+  await bootstrapDemoSeed();
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
