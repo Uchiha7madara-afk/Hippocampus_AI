@@ -43,7 +43,6 @@ export function ConnectorsPanel({
   const canManageConnectors =
     activeRole === 'Admin' || activeRole === 'Manager';
 
-  // Step 3: GitHub Repository Connector state
   const [repoFullName, setRepoFullName] = useState(
     'Uchiha7madara-afk/Hippocampus'
   );
@@ -56,7 +55,6 @@ export function ConnectorsPanel({
     'refs/heads/main' | 'refs/heads/feat/experimental'
   >('refs/heads/main');
 
-  // Step 4: Google Workspace Drive & Docs Connector state
   const [gdriveAccessTier, setGdriveAccessTier] =
     useState<RbacRole>('Engineer');
   const [driveFiles, setDriveFiles] = useState<GoogleDriveDocCandidate[]>([]);
@@ -71,15 +69,10 @@ export function ConnectorsPanel({
     text: string;
   } | null>(null);
 
-  // Listen for GitHub OAuth popup postMessage completion (AUD-010: strict origin, popup source, and payload shape)
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) {
-        return;
-      }
-      if (!oauthPopupRef.current || event.source !== oauthPopupRef.current) {
-        return;
-      }
+      if (event.origin !== window.location.origin) return;
+      if (!oauthPopupRef.current || event.source !== oauthPopupRef.current) return;
       const data = event.data;
       if (
         !data ||
@@ -138,9 +131,7 @@ export function ConnectorsPanel({
   }, [authFetch, googleAccessToken]);
 
   useEffect(() => {
-    if (googleAccessToken) {
-      fetchUserDriveFiles();
-    }
+    if (googleAccessToken) fetchUserDriveFiles();
   }, [googleAccessToken, fetchUserDriveFiles]);
 
   const handleOpenGithubOAuthPopup = async () => {
@@ -157,7 +148,6 @@ export function ConnectorsPanel({
           )
         );
       }
-
       const authWindow = window.open(
         data.url,
         'hippocampus_github_oauth',
@@ -167,7 +157,7 @@ export function ConnectorsPanel({
         oauthPopupRef.current = null;
         setBanner({
           type: 'error',
-          text: 'Popup blocked by browser. Please allow popups for this site to complete GitHub OAuth.',
+          text: 'Popup blocked by browser. Please allow popups to complete GitHub OAuth.',
         });
       } else {
         oauthPopupRef.current = authWindow;
@@ -251,7 +241,7 @@ export function ConnectorsPanel({
       }
       setBanner({
         type: 'success',
-        text: `Synced ${data.filesProcessed} Markdown/TXT file(s) from ${data.repoFullName}@${data.branch} and upserted ${data.chunksUpserted} semantic vector chunks into PostgreSQL.`,
+        text: `Synced ${data.filesProcessed} file(s) from ${data.repoFullName}@${data.branch} and upserted ${data.chunksUpserted} chunks into PostgreSQL.`,
       });
       await onRefreshAll();
     } catch (err) {
@@ -271,9 +261,7 @@ export function ConnectorsPanel({
       const simulatedSha = Math.random().toString(16).slice(2, 9);
       const res = await authFetch('/api/dev/webhooks/github/simulate', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ref: webhookBranchOption,
           after: simulatedSha,
@@ -281,9 +269,7 @@ export function ConnectorsPanel({
             full_name: repoFullName.trim() || 'Uchiha7madara-afk/Hippocampus',
             html_url: `https://github.com/${repoFullName.trim() || 'Uchiha7madara-afk/Hippocampus'}`,
           },
-          pusher: {
-            name: 'ci-sync-bot',
-          },
+          pusher: { name: 'ci-sync-bot' },
           commits: [
             {
               id: simulatedSha,
@@ -311,33 +297,26 @@ export function ConnectorsPanel({
       }>(res);
       if (!res.ok || !data) {
         throw new Error(
-          friendlyStatusMessage(
-            res.status,
-            data?.error,
-            'Webhook simulation failed.'
-          )
+          friendlyStatusMessage(res.status, data?.error, 'Webhook simulation failed.')
         );
       }
 
       if (data.status === 'skipped_non_main_branch') {
         setBanner({
           type: 'info',
-          text: `[Simulated Dry-Run] Webhook simulator verified event on ${data.ref} and skipped indexing (only refs/heads/main is indexed).`,
+          text: `[Dry-Run] Verified push event on ${data.ref} and skipped indexing (main branch only).`,
         });
       } else {
         setBanner({
           type: 'success',
-          text: `[Simulated Dry-Run] Validated push payload (${data.commitSha}) on ${data.ref}: previewed ${data.chunksUpserted} vector chunk(s) without mutating production data.`,
+          text: `[Dry-Run] Validated push payload (${data.commitSha}) on ${data.ref}: previewed ${data.chunksUpserted} chunk(s) without mutating production data.`,
         });
       }
       await onRefreshAll();
     } catch (err) {
       setBanner({
         type: 'error',
-        text: friendlyNetworkError(
-          err,
-          'Failed to simulate GitHub push webhook.'
-        ),
+        text: friendlyNetworkError(err, 'Failed to simulate GitHub push webhook.'),
       });
     } finally {
       setSimulatingWebhook(false);
@@ -350,7 +329,7 @@ export function ConnectorsPanel({
     if (token) {
       setBanner({
         type: 'success',
-        text: 'Google Workspace OAuth authorized (drive.readonly & documents.readonly). Loading your Google Docs...',
+        text: 'Google Workspace OAuth authorized (drive.readonly & documents.readonly).',
       });
     }
   };
@@ -381,25 +360,18 @@ export function ConnectorsPanel({
       }>(res);
       if (!res.ok || !data?.document) {
         throw new Error(
-          friendlyStatusMessage(
-            res.status,
-            data?.error,
-            'Failed to import Google Doc.'
-          )
+          friendlyStatusMessage(res.status, data?.error, 'Failed to import Google Doc.')
         );
       }
       setBanner({
         type: 'success',
-        text: `Pulled "${data.document.title}" from Google Drive, converted to clean Markdown, and upserted ${data.document.chunksUpserted} semantic vector chunks.`,
+        text: `Imported "${data.document.title}" from Drive and upserted ${data.document.chunksUpserted} chunks.`,
       });
       await onRefreshAll();
     } catch (err) {
       setBanner({
         type: 'error',
-        text: friendlyNetworkError(
-          err,
-          'Failed to import Google Drive document.'
-        ),
+        text: friendlyNetworkError(err, 'Failed to import Google Drive document.'),
       });
     } finally {
       setImportingDocId(null);
@@ -409,30 +381,28 @@ export function ConnectorsPanel({
   const syncLogs = connectors?.syncLogs || [];
 
   return (
-    <div className="space-y-8">
-      {/* Top RBAC & Pipeline Architecture Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/40 px-5 py-3 text-xs">
-        <div className="flex items-center gap-2 text-slate-300">
-          <Lock className="h-3.5 w-3.5 text-emerald-400" />
-          <span>
-            Active RBAC Clearance:{' '}
-            <strong className="font-mono text-white">{activeRole}</strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="text-slate-400">
+    <div className="space-y-6">
+      {/* Clearance Bar */}
+      <div className="obsidian-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-5 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-zinc-300">
+          <Lock className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+          <span>Clearance:</span>
+          <span className="font-mono font-medium text-white">{activeRole}</span>
+          <span className="text-zinc-600" aria-hidden="true">·</span>
+          <span className="text-zinc-400">
             {canManageConnectors
-              ? 'Authorized to connect GitHub repositories, process webhooks, and import Google Workspace Docs'
-              : 'Read-only connector audit view · Switch to Manager or Admin to trigger live ingestion'}
+              ? 'Authorized to sync GitHub repos, webhooks, and Google Docs'
+              : 'Read-only audit view · Manager or Admin required to ingest'}
           </span>
         </div>
 
         <button
           type="button"
           onClick={onNavigateSources}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 hover:text-emerald-300 cursor-pointer"
+          className="inline-flex items-center gap-1.5 font-medium text-zinc-300 hover:text-white cursor-pointer"
         >
-          <span>View Indexed Knowledge Base</span>
-          <ExternalLink className="h-3.5 w-3.5" />
+          <span>View Knowledge Base</span>
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
 
@@ -443,127 +413,116 @@ export function ConnectorsPanel({
               ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
               : banner.type === 'info'
                 ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
-                : 'border-red-500/30 bg-red-500/10 text-red-300'
+                : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
           }`}
         >
           {banner.text}
         </div>
       )}
 
-      {/* Dual Connector Grid: Step 3 (GitHub) & Step 4 (Google Workspace) */}
+      {/* Dual Connector Cards */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Step 3: GitHub Repository OAuth & Webhook Connector */}
-        <div className="lg:col-span-6 flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/50 p-6 space-y-6">
+        {/* GitHub Connector */}
+        <div className="obsidian-card lg:col-span-6 flex flex-col justify-between rounded-xl p-6 space-y-6">
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 bg-slate-950 text-white">
-                  <FolderGit2 className="h-4 w-4 text-emerald-400" />
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-[#060608] text-white">
+                  <FolderGit2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="font-display text-base font-semibold text-white">
-                    GitHub Repository &amp; Webhook Connector
+                  <h2 className="font-display text-sm font-semibold text-white">
+                    GitHub Repository &amp; Webhook
                   </h2>
-                  <p className="text-xs text-slate-400">
-                    Step 3 · Live REST API ingestion &amp; <code>refs/heads/main</code> push webhook listener
+                  <p className="text-xs text-zinc-500">
+                    REST API ingestion &amp; <code className="text-zinc-300">refs/heads/main</code> listener
                   </p>
                 </div>
               </div>
 
-              <span
-                className={`rounded-md border px-2 py-0.5 font-mono text-[11px] whitespace-nowrap shrink-0 ${
-                  connectors?.githubSessionConnected
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                    : 'border-slate-700 bg-slate-800 text-slate-300'
-                }`}
-              >
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 font-mono text-[10px] text-zinc-300 whitespace-nowrap shrink-0">
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    connectors?.githubSessionConnected
+                      ? 'bg-emerald-400'
+                      : 'bg-zinc-500'
+                  }`}
+                />
                 {connectors?.githubSessionConnected
-                  ? `Connected (${connectors.githubConnectedUser || '@github'})`
-                  : 'Public API + OAuth Ready'}
+                  ? connectors.githubConnectedUser || 'Connected'
+                  : 'OAuth Ready'}
               </span>
             </div>
 
-            {/* GitHub OAuth Popup Trigger */}
-            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <p className="text-xs font-medium text-white">
-                    GitHub OAuth 2.0 Handshake
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    Connect via popup OAuth callback (<code>/auth/github/callback</code>) or pull directly from public/token repositories.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
+            <div className="rounded-lg border border-white/[0.06] bg-[#060608] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-xs font-medium text-white">GitHub OAuth 2.0</p>
+                <p className="font-mono text-[11px] text-zinc-500">
+                  /auth/github/callback
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleOpenGithubOAuthPopup}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 text-xs font-medium text-white transition-colors hover:bg-white/[0.08] cursor-pointer"
+                >
+                  <FolderGit2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  {connectors?.githubSessionConnected ? 'Reconnect' : 'Connect OAuth'}
+                </button>
+                {connectors?.githubSessionConnected && (
                   <button
                     type="button"
-                    onClick={handleOpenGithubOAuthPopup}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:border-emerald-500/50 hover:text-emerald-300 cursor-pointer"
+                    disabled={disconnectingGithub}
+                    onClick={handleDisconnectGithubOAuth}
+                    className="inline-flex h-8 items-center rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
                   >
-                    <FolderGit2 className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>
-                      {connectors?.githubSessionConnected
-                        ? 'Reconnect GitHub OAuth'
-                        : 'Connect GitHub OAuth'}
-                    </span>
+                    {disconnectingGithub ? 'Revoking...' : 'Disconnect'}
                   </button>
-                  {connectors?.githubSessionConnected && (
-                    <button
-                      type="button"
-                      disabled={disconnectingGithub}
-                      onClick={handleDisconnectGithubOAuth}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-500/20 disabled:opacity-50 cursor-pointer"
-                    >
-                      {disconnectingGithub ? 'Revoking...' : 'Disconnect'}
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
             </div>
 
-            {/* Repository Sync Form */}
-            <form onSubmit={handleSyncGithubRepo} className="space-y-4">
+            <form onSubmit={handleSyncGithubRepo} className="space-y-3.5">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-                <div className="sm:col-span-6 space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-300">
-                    Repository (owner/repo)
+                <div className="sm:col-span-6 space-y-1">
+                  <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                    Repository
                   </label>
                   <input
                     type="text"
                     value={repoFullName}
                     onChange={(e) => setRepoFullName(e.target.value)}
-                    placeholder="Uchiha7madara-afk/Hippocampus"
-                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none"
+                    className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#060608] px-3 font-mono text-xs text-white outline-none focus:border-white/30"
                   />
                 </div>
 
-                <div className="sm:col-span-3 space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-300">
+                <div className="sm:col-span-3 space-y-1">
+                  <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
                     Branch
                   </label>
                   <div className="relative">
-                    <GitBranch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                    <GitBranch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
                     <input
                       type="text"
                       value={branch}
                       onChange={(e) => setBranch(e.target.value)}
-                      placeholder="main"
-                      className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-2.5 py-2 font-mono text-xs text-white focus:border-emerald-500 focus:outline-none"
+                      className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#060608] pl-8 pr-2.5 font-mono text-xs text-white outline-none focus:border-white/30"
                     />
                   </div>
                 </div>
 
-                <div className="sm:col-span-3 space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-300">
-                    RBAC Tier
+                <div className="sm:col-span-3 space-y-1">
+                  <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                    Tier
                   </label>
                   <select
                     value={githubAccessTier}
                     onChange={(e) =>
                       setGithubAccessTier(e.target.value as RbacRole)
                     }
-                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                    className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#060608] px-2.5 text-xs text-white outline-none focus:border-white/30"
                   >
                     <option value="Engineer">Engineer</option>
                     <option value="Manager">Manager</option>
@@ -577,35 +536,30 @@ export function ConnectorsPanel({
               <button
                 type="submit"
                 disabled={syncingGithub || !canManageConnectors}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+                className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-white px-4 text-xs font-medium text-black transition-colors hover:bg-zinc-200 disabled:opacity-40 cursor-pointer"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${syncingGithub ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
                 />
-                <span>
-                  {syncingGithub
-                    ? 'Fetching Markdown & Generating Gemini Embeddings...'
-                    : 'Sync Repository Docs Now (900c / 140c Overlap)'}
-                </span>
+                {syncingGithub ? 'Syncing Repository...' : 'Sync Repository Docs'}
               </button>
             </form>
           </div>
 
-          {/* Interactive GitHub Webhook Simulator */}
-          <div className="border-t border-slate-800/80 pt-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Webhook className="h-3.5 w-3.5 text-sky-400" />
-                <span className="text-xs font-semibold text-white">
-                  Webhook Receiver (<code>POST /api/webhooks/github</code>)
-                </span>
-              </div>
-              <span className="font-mono text-[11px] text-slate-400">
-                HMAC-SHA256 Verified
+          {/* Webhook Simulator */}
+          <div className="border-t border-white/[0.06] pt-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-zinc-200">
+                <Webhook className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                POST /api/webhooks/github
+              </span>
+              <span className="font-mono text-[10px] uppercase tracking-wider text-emerald-400">
+                HMAC-SHA256
               </span>
             </div>
 
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <select
                 value={webhookBranchOption}
                 onChange={(e) =>
@@ -616,13 +570,11 @@ export function ConnectorsPanel({
                   )
                 }
                 aria-label="Webhook target ref"
-                className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
+                className="h-9 flex-1 rounded-lg border border-white/[0.1] bg-[#060608] px-3 font-mono text-xs text-zinc-200 outline-none focus:border-white/30"
               >
-                <option value="refs/heads/main">
-                  refs/heads/main (Auto-Chunk &amp; Upsert)
-                </option>
+                <option value="refs/heads/main">refs/heads/main (Index)</option>
                 <option value="refs/heads/feat/experimental">
-                  refs/heads/feat/experimental (Branch Filter Skip)
+                  refs/heads/feat/experimental (Skip)
                 </option>
               </select>
 
@@ -630,55 +582,50 @@ export function ConnectorsPanel({
                 type="button"
                 disabled={simulatingWebhook}
                 onClick={handleSimulateGithubWebhook}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3.5 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/20 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3.5 text-xs font-medium text-white hover:bg-white/[0.08] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Play className="h-3.5 w-3.5" />
-                <span>
-                  {simulatingWebhook
-                    ? 'Dispatching Push...'
-                    : 'Simulate Push Event'}
-                </span>
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                {simulatingWebhook ? 'Dispatching...' : 'Simulate Push'}
               </button>
             </div>
           </div>
         </div>
 
-        {/* Step 4: Google Workspace (Drive & Docs) Connector */}
-        <div className="lg:col-span-6 flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/50 p-6 space-y-6">
+        {/* Google Workspace Connector */}
+        <div className="obsidian-card lg:col-span-6 flex flex-col justify-between rounded-xl p-6 space-y-6">
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 bg-slate-950 text-white">
-                  <FileText className="h-4 w-4 text-emerald-400" />
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-[#060608] text-white">
+                  <FileText className="h-4 w-4 text-emerald-400" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="font-display text-base font-semibold text-white">
-                    Google Workspace Drive &amp; Docs Connector
+                  <h2 className="font-display text-sm font-semibold text-white">
+                    Google Drive &amp; Docs
                   </h2>
-                  <p className="text-xs text-slate-400">
-                    Step 4 · Google Docs structural JSON &rarr; Markdown converter &amp; vector indexer
+                  <p className="text-xs text-zinc-500">
+                    Read-only incremental OAuth &amp; Markdown indexing
                   </p>
                 </div>
               </div>
 
-              <span
-                className={`rounded-md border px-2 py-0.5 font-mono text-[11px] whitespace-nowrap shrink-0 ${
-                  googleAccessToken
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                    : 'border-slate-700 bg-slate-800 text-slate-300'
-                }`}
-              >
-                {googleAccessToken ? 'OAuth Token Active' : 'Scopes Configured'}
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 font-mono text-[10px] text-zinc-300 whitespace-nowrap shrink-0">
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    googleAccessToken ? 'bg-emerald-400' : 'bg-zinc-500'
+                  }`}
+                />
+                {googleAccessToken ? 'Token Active' : 'Scopes Ready'}
               </span>
             </div>
 
-            {/* Official Google Sign-In / Drive Scope Authorization */}
-            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-1">
+            <div className="rounded-lg border border-white/[0.06] bg-[#060608] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
                 <p className="text-xs font-medium text-white">
-                  Google Drive &amp; Docs Read-Only OAuth
+                  Incremental Drive OAuth
                 </p>
-                <p className="font-mono text-[11px] text-slate-400">
+                <p className="font-mono text-[11px] text-zinc-500">
                   drive.readonly · documents.readonly
                 </p>
               </div>
@@ -686,13 +633,13 @@ export function ConnectorsPanel({
               <button
                 type="button"
                 onClick={handleGoogleWorkspaceAuth}
-                className="gsi-material-button inline-flex items-center gap-2.5 rounded-lg border border-slate-700 bg-white px-3.5 py-2 text-xs font-semibold text-slate-900 shadow-xs hover:bg-slate-100 cursor-pointer"
+                className="inline-flex h-8 items-center gap-2 rounded-lg bg-white px-3 text-xs font-medium text-black transition-colors hover:bg-zinc-200 cursor-pointer"
               >
                 <svg
-                  version="1.1"
                   xmlns="http://www.w3.org/2000/svg"
                   viewBox="0 0 48 48"
-                  className="h-4 w-4 shrink-0"
+                  className="h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
                 >
                   <path
                     fill="#EA4335"
@@ -711,25 +658,20 @@ export function ConnectorsPanel({
                     d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
                   />
                 </svg>
-                <span>
-                  {googleAccessToken
-                    ? 'Refresh Google Drive Access'
-                    : 'Connect Google Drive'}
-                </span>
+                {googleAccessToken ? 'Refresh Access' : 'Connect Google Drive'}
               </button>
             </div>
 
-            {/* Target RBAC Tier Selector for Google Docs */}
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs font-medium text-slate-300">
-                Target RBAC Classification for Imported Docs:
+              <span className="text-xs text-zinc-400">
+                Target RBAC Tier for Imported Docs
               </span>
               <select
                 value={gdriveAccessTier}
                 onChange={(e) =>
                   setGdriveAccessTier(e.target.value as RbacRole)
                 }
-                className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                className="h-9 rounded-lg border border-white/[0.1] bg-[#060608] px-3 text-xs text-white outline-none focus:border-white/30"
               >
                 <option value="Engineer">Engineer Tier</option>
                 <option value="Manager">Manager Tier</option>
@@ -739,31 +681,30 @@ export function ConnectorsPanel({
               </select>
             </div>
 
-            {/* Live Google Drive File Browser (when authenticated) */}
             {googleAccessToken && (
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5">
+              <div className="rounded-lg border border-white/[0.06] bg-[#060608] p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-emerald-400">
-                    Your Live Google Drive Documents ({driveFiles.length})
+                  <span className="font-mono text-[11px] text-emerald-400">
+                    Drive Documents ({driveFiles.length})
                   </span>
                   <button
                     type="button"
                     onClick={fetchUserDriveFiles}
                     disabled={loadingDriveFiles}
-                    className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                    className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
                   >
-                    {loadingDriveFiles ? 'Loading...' : 'Refresh List'}
+                    {loadingDriveFiles ? 'Loading...' : 'Refresh'}
                   </button>
                 </div>
 
                 {driveFiles.length === 0 ? (
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-zinc-500">
                     {loadingDriveFiles
                       ? 'Querying Google Drive API v3...'
-                      : 'No supported Google Docs, Markdown, or plain text files found in your Drive.'}
+                      : 'No supported Google Docs, Markdown, or text files found.'}
                   </p>
                 ) : (
-                  <div className="max-h-36 overflow-y-auto divide-y divide-slate-800/70">
+                  <div className="max-h-36 overflow-y-auto divide-y divide-white/[0.06]">
                     {driveFiles.map((file) => (
                       <div
                         key={file.id}
@@ -773,7 +714,7 @@ export function ConnectorsPanel({
                           <p className="truncate font-medium text-white">
                             {file.name}
                           </p>
-                          <p className="text-[10px] text-slate-400 font-mono">
+                          <p className="font-mono text-[10px] text-zinc-500">
                             {file.id.slice(0, 14)}...
                           </p>
                         </div>
@@ -783,11 +724,9 @@ export function ConnectorsPanel({
                             importingDocId === file.id || !canManageConnectors
                           }
                           onClick={() => handleImportLiveDriveDoc(file)}
-                          className="rounded-md bg-emerald-500/20 border border-emerald-500/40 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-50 shrink-0 cursor-pointer"
+                          className="h-7 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 shrink-0 cursor-pointer"
                         >
-                          {importingDocId === file.id
-                            ? 'Embedding...'
-                            : 'Pull & Embed'}
+                          {importingDocId === file.id ? 'Embedding...' : 'Import'}
                         </button>
                       </div>
                     ))}
@@ -796,53 +735,47 @@ export function ConnectorsPanel({
               </div>
             )}
 
-            {/* Authenticated Server-Side Verification Notice */}
-            <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 text-xs text-slate-400 space-y-1">
-              <p className="font-semibold text-slate-200">
-                Server-Verified Google Drive Import Policy
+            <div className="rounded-lg border border-white/[0.06] bg-[#060608] p-4 space-y-1 text-xs">
+              <p className="font-medium text-zinc-200">
+                Server-Verified Import Policy
               </p>
-              <p className="text-[11px] leading-relaxed">
-                Google Drive imports require an active Google Workspace OAuth session. The server verifies your Google account identity, canonical document ID, and file ownership directly with Google Drive &amp; Docs APIs before indexing. Client-supplied document JSON payloads are rejected.
+              <p className="text-[11px] leading-relaxed text-zinc-500">
+                Drive imports verify account identity, canonical document ID, and file ownership server-side directly against Google APIs before indexing. Client-supplied JSON bodies are rejected.
               </p>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Connector Sync & Webhook Ingestion Audit Table */}
+      {/* Sync Audit Table */}
       <div className="space-y-4">
-        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="font-display text-base font-semibold text-white">
-              External Connector Sync &amp; Webhook Audit Log ({syncLogs.length})
-            </h2>
-            <p className="text-xs text-slate-400">
-              Real-time PostgreSQL record of GitHub <code>refs/heads/main</code> push webhooks, repository syncs, and Google Docs structural conversions.
-            </p>
-          </div>
+        <div>
+          <h2 className="font-display text-base font-semibold tracking-tight text-white">
+            Sync &amp; Webhook Audit Log ({syncLogs.length})
+          </h2>
+          <p className="text-xs text-zinc-400">
+            PostgreSQL history of repository syncs, push webhooks, and Google Docs imports.
+          </p>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/40">
-          <table className="w-full min-w-[780px] text-left">
+        <div className="obsidian-card overflow-x-auto rounded-xl">
+          <table className="w-full min-w-[780px] text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-800 bg-slate-900/80 text-xs font-medium text-slate-400">
-                <th className="px-4 py-3">Connector</th>
-                <th className="px-4 py-3">Target Repository / Google Doc</th>
-                <th className="px-4 py-3">Trigger Event</th>
-                <th className="px-4 py-3">Commit / Ref</th>
-                <th className="px-4 py-3 text-right">Files</th>
-                <th className="px-4 py-3 text-right">Chunks Upserted</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Timestamp</th>
+              <tr className="border-b border-white/[0.06] bg-[#08080A] font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                <th className="px-4 py-3 font-medium">Connector</th>
+                <th className="px-4 py-3 font-medium">Target</th>
+                <th className="px-4 py-3 font-medium">Trigger</th>
+                <th className="px-4 py-3 font-medium">Commit</th>
+                <th className="px-4 py-3 text-right font-medium">Files</th>
+                <th className="px-4 py-3 text-right font-medium">Chunks</th>
+                <th className="px-4 py-3 font-medium">Status</th>
+                <th className="px-4 py-3 text-right font-medium">Time</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/80 text-xs">
+            <tbody className="divide-y divide-white/[0.06] text-xs">
               {syncLogs.length === 0 ? (
                 <tr>
-                  <td
-                    colSpan={8}
-                    className="px-4 py-8 text-center text-slate-400"
-                  >
+                  <td colSpan={8} className="px-4 py-8 text-center text-zinc-500">
                     No connector sync events recorded yet.
                   </td>
                 </tr>
@@ -850,7 +783,7 @@ export function ConnectorsPanel({
                 syncLogs.map((log) => (
                   <tr
                     key={log.id}
-                    className="transition-colors hover:bg-slate-800/30"
+                    className="transition-colors hover:bg-white/[0.03]"
                   >
                     <td className="px-4 py-3 font-medium text-white">
                       <span className="inline-flex items-center gap-1.5">
@@ -859,36 +792,34 @@ export function ConnectorsPanel({
                         ) : (
                           <FileText className="h-3.5 w-3.5 text-sky-400" />
                         )}
-                        {log.provider === 'github'
-                          ? 'GitHub'
-                          : 'Google Workspace'}
+                        {log.provider === 'github' ? 'GitHub' : 'Drive'}
                       </span>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="font-medium text-slate-200">
+                      <div className="font-medium text-zinc-200">
                         {log.target}{' '}
-                        <span className="font-mono text-[11px] text-slate-400">
+                        <span className="font-mono text-[11px] text-zinc-500">
                           ({log.branchOrFolder})
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-400 truncate max-w-md">
+                      <div className="max-w-md truncate text-[11px] text-zinc-500">
                         {log.details}
                       </div>
                     </td>
-                    <td className="px-4 py-3 font-mono text-slate-300">
+                    <td className="px-4 py-3 font-mono text-zinc-400">
                       {log.triggerType}
                     </td>
-                    <td className="px-4 py-3 font-mono text-slate-400">
+                    <td className="px-4 py-3 font-mono text-zinc-500">
                       {log.commitSha ? (
                         <span className="inline-flex items-center gap-1">
-                          <GitCommit className="h-3 w-3 text-slate-500" />
+                          <GitCommit className="h-3 w-3" />
                           {log.commitSha}
                         </span>
                       ) : (
                         '—'
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono text-slate-200 tabular-nums">
+                    <td className="px-4 py-3 text-right font-mono text-zinc-200 tabular-nums">
                       {log.filesProcessed}
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-emerald-400 tabular-nums">
@@ -901,13 +832,13 @@ export function ConnectorsPanel({
                             ? 'text-emerald-400'
                             : log.status === 'Skipped'
                               ? 'text-amber-400'
-                              : 'text-red-400'
+                              : 'text-rose-400'
                         }`}
                       >
                         {log.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-right font-mono text-slate-400 tabular-nums">
+                    <td className="px-4 py-3 text-right font-mono text-zinc-500 tabular-nums">
                       {new Date(log.createdAt).toLocaleTimeString('en-US', {
                         hour: '2-digit',
                         minute: '2-digit',

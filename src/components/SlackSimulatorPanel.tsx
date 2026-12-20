@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Repeat,
   Send,
+  ShieldCheck,
   UserPlus,
 } from 'lucide-react';
 
@@ -211,7 +212,7 @@ export function SlackSimulatorPanel({
           user: userHandle,
           eventType: 'retry_suppressed',
           userText:
-            '[Simulated Slack Retry Header: x-slack-retry-num: 2, x-slack-retry-reason: http_timeout]',
+            '[Simulated Retry Header: x-slack-retry-num: 2, reason: http_timeout]',
           botReply: result.reply,
           sources: [],
           confidence: 100,
@@ -244,213 +245,231 @@ export function SlackSimulatorPanel({
       setTimeout(() => setCopiedManifest(false), 2000);
     } catch {
       setSimulatorError(
-        'Clipboard access was blocked by the browser. Select and copy the manifest manually below.'
+        'Clipboard access was blocked. Copy the manifest YAML manually below.'
       );
     }
   };
 
+  const initials = (handle: string) =>
+    handle.replace(/^@/, '').slice(0, 2).toUpperCase() || 'EN';
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      {/* Left: Live Slack Events API Simulator */}
+      {/* Left: Controls & Dark-Mode Slack Thread Preview */}
       <div className="lg:col-span-7 min-w-0 space-y-6">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 space-y-4">
+        <div className="obsidian-card rounded-xl p-6 space-y-4">
           {simulatorError && (
-            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
               {simulatorError}
             </div>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-3">
+
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="font-display text-base font-semibold text-white">
-                Slack Events API Live Simulator &amp; Fail-Safe Tester
+              <h2 className="font-display text-sm font-semibold text-white">
+                HMAC Slack Event Simulator
               </h2>
-              <p className="text-xs text-slate-400">
-                Dispatches real payloads to <code>POST /api/slack/events</code> with immediate 200 OK ack &amp; retry deduplication
+              <p className="text-xs text-zinc-400">
+                Test <code className="text-zinc-200">@Hippocampus</code> mentions, join welcomes, and retry deduplication without mutating production logs.
               </p>
             </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] text-emerald-400 whitespace-nowrap shrink-0">
+              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              Dry-Run Safe
+            </span>
+          </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={sending}
-                onClick={handleSimulateTimeoutRetry}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Repeat className="h-3.5 w-3.5" />
-                Test Retry Guard (x-slack-retry-num: 2)
-              </button>
-              <button
-                type="button"
-                disabled={sending}
-                onClick={handleSimulateMemberJoined}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-emerald-400 transition-colors hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                Simulate New Hire Join
-              </button>
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={sending}
+              onClick={handleSimulateTimeoutRetry}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+              Test Retry Guard
+            </button>
+            <button
+              type="button"
+              disabled={sending}
+              onClick={handleSimulateMemberJoined}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/[0.08] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <UserPlus className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              Simulate New Hire Join
+            </button>
           </div>
 
           <form onSubmit={handleSendMention} className="space-y-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Target Slack Channel
+              <div className="space-y-1">
+                <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                  Channel
                 </label>
                 <select
                   value={selectedChannel}
                   onChange={(e) => setSelectedChannel(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#060608] px-3 text-xs text-white outline-none focus:border-white/30"
                 >
                   <option value="#eng-onboarding">#eng-onboarding</option>
                   <option value="#platform-ops">#platform-ops</option>
                   <option value="#eng-releases">#eng-releases</option>
                 </select>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Engineer Slack Handle
+              <div className="space-y-1">
+                <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                  User Handle
                 </label>
                 <input
                   type="text"
                   value={userHandle}
                   onChange={(e) => setUserHandle(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#060608] px-3 font-mono text-xs text-white outline-none focus:border-white/30"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Channel Message (@Hippocampus Mention)
+            <div className="space-y-1">
+              <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                Channel Message
               </label>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
                   value={mentionText}
                   onChange={(e) => setMentionText(e.target.value)}
-                  placeholder="@Hippocampus Where can I find the billing documentation?"
-                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                  placeholder="@Hippocampus How do I rotate webhook secrets?"
+                  className="h-9 flex-1 rounded-lg border border-white/[0.1] bg-[#060608] px-3.5 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-white/30"
                 />
                 <button
                   type="submit"
                   disabled={sending || !mentionText.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-4 text-xs font-medium text-black transition-colors hover:bg-zinc-200 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Send className="h-3.5 w-3.5" />
-                  {sending ? 'Dispatching...' : 'Send Event'}
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                  {sending ? 'Sending...' : 'Send Event'}
                 </button>
               </div>
             </div>
           </form>
         </div>
 
-        {/* Thread Feed */}
-        <div className="space-y-3">
-          <h3 className="font-display text-sm font-semibold text-white">
-            Recent Slack Thread Dispatches ({events.length})
-          </h3>
-          {events.map((ev) => (
-            <div
-              key={ev.id}
-              className="rounded-xl border border-slate-800 bg-slate-900/40 p-5 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-                <div className="flex items-center gap-2">
-                  <Hash className="h-3.5 w-3.5 text-emerald-400" />
-                  <span className="font-medium text-white">
-                    {ev.channel.replace('#', '')}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>Event: {ev.eventType}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono text-emerald-400 tabular-nums">
-                    200 OK Ack: {ev.ackLatencyMs ?? 3}ms
-                  </span>
-                </div>
-                <span className="font-mono tabular-nums">
-                  Worker: {ev.latencyMs}ms · {ev.timestamp}
-                </span>
-              </div>
+        {/* Realistic Dark-Mode Slack Thread Preview Box */}
+        <div className="obsidian-card overflow-hidden rounded-xl">
+          <div className="flex items-center justify-between border-b border-white/[0.06] bg-[#08080A] px-4 py-2.5 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-medium text-white">
+              <Hash className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+              {selectedChannel.replace('#', '')}
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-emerald-400">
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              HMAC-SHA256 verified · {events.length} event(s)
+            </span>
+          </div>
 
-              <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
-                <p className="font-semibold text-slate-300">{ev.user}</p>
-                <p className="mt-1 text-slate-200">{ev.userText}</p>
-              </div>
+          <div className="divide-y divide-white/[0.06] bg-[#060608]">
+            {events.map((ev) => (
+              <div key={ev.id} className="p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-zinc-500">
+                  <span>
+                    #{ev.channel.replace('#', '')} · {ev.eventType} · ack{' '}
+                    <span className="text-emerald-400 tabular-nums">
+                      {ev.ackLatencyMs ?? 3}ms
+                    </span>
+                  </span>
+                  <span className="tabular-nums">
+                    {ev.latencyMs}ms · {ev.timestamp}
+                  </span>
+                </div>
 
-              <div className="rounded-lg border border-slate-800 bg-slate-950/90 p-4 space-y-2 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-emerald-400">
-                    Hippocampus Bot (Thread Reply)
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-                    {ev.cacheHit
-                      ? 'Cache Hit (0 tokens)'
-                      : `LLM (${ev.totalTokens ?? 0} tokens)`}{' '}
-                    · Confidence: {ev.confidence}%
-                  </span>
+                {/* User Message */}
+                <div className="flex items-start gap-3">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/[0.1] bg-white/[0.05] font-mono text-[10px] text-zinc-300">
+                    {initials(ev.user)}
+                  </div>
+                  <div className="min-w-0 space-y-0.5 text-xs">
+                    <p className="font-semibold text-white">{ev.user}</p>
+                    <p className="leading-relaxed text-zinc-300">{ev.userText}</p>
+                  </div>
                 </div>
-                <div className="prose prose-invert prose-xs max-w-none text-slate-200">
-                  <SafeMarkdown>{ev.botReply}</SafeMarkdown>
+
+                {/* Bot Thread Reply */}
+                <div className="ml-3.5 flex items-start gap-3 border-l border-white/[0.08] pl-4">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                    <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-white">
+                        Hippocampus{' '}
+                        <span className="ml-1 rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[9px] uppercase text-zinc-300">
+                          APP
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                        {ev.cacheHit ? 'Cache (0 tok)' : `${ev.totalTokens ?? 0} tok`} · {ev.confidence}%
+                      </span>
+                    </div>
+                    <div className="prose prose-invert prose-xs max-w-none leading-relaxed text-zinc-300">
+                      <SafeMarkdown>{ev.botReply}</SafeMarkdown>
+                    </div>
+                    {ev.sources.length > 0 && (
+                      <p className="font-mono text-[11px] text-zinc-500">
+                        Sources: {ev.sources.join(' · ')}
+                      </p>
+                    )}
+                  </div>
                 </div>
-                {ev.sources.length > 0 && (
-                  <p className="pt-1 text-[11px] text-slate-400">
-                    Cited Sources: {ev.sources.join(' · ')}
-                  </p>
-                )}
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* Right: Slack App Manifest & Webhook Configuration */}
+      {/* Right: Manifest & Webhook Security */}
       <div className="lg:col-span-5 space-y-6">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="obsidian-card rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="font-display text-sm font-semibold text-white">
               Slack App Manifest (YAML)
             </h3>
             <button
               type="button"
               onClick={copyManifest}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-500 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 text-xs font-medium text-zinc-200 hover:border-white/[0.16] whitespace-nowrap shrink-0 cursor-pointer"
             >
               {copiedManifest ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                   Copied
                 </>
               ) : (
                 <>
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy Manifest
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  Copy
                 </>
               )}
             </button>
           </div>
-          <p className="text-xs leading-relaxed text-slate-400">
-            Paste this manifest when creating your Slack App at{' '}
-            <code>api.slack.com/apps</code> to configure scopes and point Event
-            Subscriptions to <code>/api/slack/events</code>.
+          <p className="text-xs leading-relaxed text-zinc-400">
+            Paste when creating your Slack App at{' '}
+            <code className="text-zinc-200">api.slack.com/apps</code> to subscribe to{' '}
+            <code className="text-zinc-200">/api/slack/events</code>.
           </p>
-          <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-[11px] leading-relaxed text-slate-300">
+          <pre className="overflow-x-auto rounded-lg border border-white/[0.06] bg-[#060608] p-4 font-mono text-[11px] leading-relaxed text-zinc-300">
             {SLACK_MANIFEST_YAML}
           </pre>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 space-y-3">
+        <div className="obsidian-card rounded-xl p-6 space-y-2.5">
           <div className="flex items-center gap-2">
-            <MessageSquare className="h-4 w-4 text-emerald-400" />
+            <ShieldCheck className="h-4 w-4 text-emerald-400" aria-hidden="true" />
             <h3 className="font-display text-sm font-semibold text-white">
-              Immediate 200 OK &amp; Retry-Loop Protection
+              Immediate 200 OK &amp; Retry Protection
             </h3>
           </div>
-          <p className="text-xs leading-relaxed text-slate-400">
-            Production Slack webhooks return <code>200 OK</code> in under 15ms
-            and offload RAG synthesis to a background worker. Any incoming retry
-            carrying <code>x-slack-retry-num &gt; 0</code> or a duplicate{' '}
-            <code>event_id</code> is deduplicated immediately.
+          <p className="text-xs leading-relaxed text-zinc-400">
+            Production webhooks verify <code className="text-zinc-200">v0:timestamp:rawBody</code>, acknowledge within 15ms, and deduplicate retries via PostgreSQL <code className="text-zinc-200">event_id</code> tracking.
           </p>
         </div>
       </div>

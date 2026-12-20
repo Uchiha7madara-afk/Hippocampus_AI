@@ -12,10 +12,12 @@ import {
   FolderGit2,
   LogIn,
   LogOut,
+  Menu,
   MessageSquare,
   Shield,
   Slack,
   Terminal,
+  X,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import {
@@ -117,6 +119,7 @@ function HippocampusShell() {
 
   const [mode, setMode] = useState<'landing' | 'workspace'>('landing');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [telemetryDrawerOpen, setTelemetryDrawerOpen] = useState(false);
   const [playgroundPrompt, setPlaygroundPrompt] = useState<string | null>(null);
 
@@ -564,148 +567,183 @@ function HippocampusShell() {
   const currentHeader = TAB_TITLES[activeTab];
 
   return (
-    <div className="flex min-h-screen bg-[#090D16] text-slate-100">
-      {/* Workspace Sidebar (260px desktop width) */}
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-slate-800 bg-[#0B101B] lg:flex">
-        <div className="flex h-16 items-center justify-between border-b border-slate-800 px-5">
+    <div className="flex min-h-screen overflow-x-hidden bg-[#050507] text-zinc-100">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs lg:hidden"
+        />
+      )}
+
+      {/* Linear-Style Sidebar (240px desktop, collapsible mobile) */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 flex w-[240px] flex-col border-r border-white/[0.08] bg-[#08080A] transition-transform duration-200 lg:z-30 lg:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex h-14 items-center justify-between border-b border-white/[0.06] px-4">
           <button
             type="button"
-            onClick={() => setMode('landing')}
-            className="font-display text-lg font-bold tracking-tight text-white cursor-pointer"
+            onClick={() => {
+              setMobileNavOpen(false);
+              setMode('landing');
+            }}
+            className="font-display text-base font-bold tracking-tight text-white cursor-pointer"
           >
             Hippocampus
           </button>
-          <button
-            type="button"
-            onClick={() => setMode('landing')}
-            className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white cursor-pointer"
-          >
-            <ArrowLeft className="h-3 w-3" />
-            Site
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileNavOpen(false);
+                setMode('landing');
+              }}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-white cursor-pointer"
+            >
+              <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+              Site
+            </button>
+            <button
+              type="button"
+              aria-label="Close navigation menu"
+              onClick={() => setMobileNavOpen(false)}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.05] hover:text-white lg:hidden cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
-        <nav className="flex-1 space-y-1 px-3 py-4">
+        <nav aria-label="Workspace" className="flex-1 space-y-0.5 overflow-y-auto px-2.5 py-3">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const isActive = activeTab === id;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setActiveTab(id)}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors cursor-pointer ${
+                onClick={() => {
+                  setActiveTab(id);
+                  setMobileNavOpen(false);
+                }}
+                className={`flex h-9 w-full items-center gap-2.5 rounded-lg border px-2.5 text-left text-xs font-medium transition-colors cursor-pointer ${
                   isActive
-                    ? 'bg-emerald-500/15 text-emerald-400 font-semibold'
-                    : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
+                    ? 'border-white/[0.08] bg-white/[0.07] text-white'
+                    : 'border-transparent text-zinc-400 hover:bg-white/[0.03] hover:text-zinc-200'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${
+                    isActive ? 'text-white' : 'text-zinc-500'
+                  }`}
+                />
                 <span className="truncate">{label}</span>
               </button>
             );
           })}
         </nav>
 
-        {/* Account, RBAC Role Status & Google Sign-In Footer */}
-        <div className="border-t border-slate-800 p-4 space-y-3">
-          <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 space-y-1">
+        {/* Bottom Workspace / RBAC Tier Badge & Auth Footer */}
+        <div className="border-t border-white/[0.06] p-3 space-y-2.5">
+          <div className="rounded-lg border border-white/[0.08] bg-[#0C0C0F] p-2.5 space-y-1">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="text-slate-400 inline-flex items-center gap-1">
-                <Shield className="h-3 w-3 text-emerald-400" />
-                RBAC Role
+              <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                <Shield className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <span>RBAC Tier</span>
               </span>
-              <span className="font-mono font-semibold text-emerald-400">
+              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-400">
                 {activeRole}
               </span>
             </div>
-            <p className="text-[10px] text-slate-400">
+            <p className="font-mono text-[10px] text-zinc-500">
               {activeRole === 'Admin'
-                ? 'All tiers visible · Full write/delete'
+                ? 'All tiers · Full write/delete'
                 : activeRole === 'Manager'
-                  ? 'Engineer + Manager tiers · Cohort access'
-                  : 'Engineer tier only · Self-service track'}
+                  ? 'Engineer + Manager · Cohort'
+                  : 'Engineer tier · Self-service'}
             </p>
           </div>
 
           {user ? (
-            <div className="space-y-2">
+            <div className="space-y-2 px-0.5">
               <div className="min-w-0">
-                <p className="truncate text-xs font-semibold text-white">
+                <p className="truncate text-xs font-medium text-white">
                   {user.displayName || 'Workspace Engineer'}
                 </p>
-                <p className="truncate text-[11px] text-slate-400">
+                <p className="truncate text-[11px] text-zinc-500">
                   {user.email}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={logout}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-500 hover:text-white cursor-pointer"
+                className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 text-xs font-medium text-zinc-300 transition-colors hover:border-white/[0.16] hover:text-white cursor-pointer"
               >
-                <LogOut className="h-3.5 w-3.5" />
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                 Sign Out
               </button>
             </div>
           ) : (
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={signInWithGoogle}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-slate-200 cursor-pointer"
-              >
-                <LogIn className="h-3.5 w-3.5" />
-                Sign In with Google
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={signInWithGoogle}
+              className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-white px-3 text-xs font-medium text-black transition-colors hover:bg-zinc-200 cursor-pointer"
+            >
+              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+              Sign In with Google
+            </button>
           )}
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col lg:pl-64">
-        {/* Top Workspace Header */}
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-800 bg-[#090D16]/90 px-6 backdrop-blur-md">
-          <div className="flex min-w-0 items-center gap-2 text-xs text-slate-400">
+      <div className="flex min-w-0 flex-1 flex-col lg:pl-[240px]">
+        {/* Top Utility Header (h-14 obsidian glass) */}
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-4 border-b border-white/[0.06] bg-[#050507]/80 px-4 sm:px-6 backdrop-blur-md">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
-              onClick={() => setMode('landing')}
-              className="hover:text-white transition-colors shrink-0 cursor-pointer"
+              aria-label="Open navigation menu"
+              onClick={() => setMobileNavOpen(true)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:text-white lg:hidden cursor-pointer shrink-0"
             >
-              Hippocampus
+              <Menu className="h-4 w-4" aria-hidden="true" />
             </button>
-            <span aria-hidden="true">/</span>
-            <span className="shrink-0">Console</span>
-            <span aria-hidden="true">/</span>
-            <span className="truncate font-medium text-white">
-              {currentHeader.title}
-            </span>
+            <div className="flex min-w-0 items-center gap-2 text-xs text-zinc-500">
+              <button
+                type="button"
+                onClick={() => setMode('landing')}
+                className="hidden sm:inline hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                Console
+              </button>
+              <span aria-hidden="true" className="hidden sm:inline text-zinc-700">
+                /
+              </span>
+              <span className="truncate font-medium text-zinc-100">
+                {currentHeader.title}
+              </span>
+            </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">
-            {/* Mobile Tab Selector */}
-            <select
-              value={activeTab}
-              onChange={(e) => setActiveTab(e.target.value as WorkspaceTab)}
-              aria-label="Select workspace view"
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white lg:hidden"
-            >
-              {NAV_ITEMS.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-
-            {/* Server-Verified RBAC Role Badge (read-only; enforced strictly by backend DB) */}
+          <div className="flex shrink-0 items-center gap-2.5">
+            {/* Live API / DB Health Indicator Pill */}
             <div
-              className="hidden sm:inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs whitespace-nowrap shrink-0"
-              aria-label="Verified RBAC Role"
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] whitespace-nowrap shrink-0 ${
+                apiError
+                  ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                  : 'border-white/[0.08] bg-white/[0.03] text-zinc-300'
+              }`}
             >
-              <Shield className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="text-slate-400">Role:</span>
-              <span className="font-mono font-semibold text-emerald-300">
-                {user ? activeRole : 'Unauthenticated'}
-              </span>
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  apiError ? 'bg-amber-400' : 'bg-emerald-400'
+                }`}
+              />
+              <span>{apiError ? 'API Degraded' : 'API / DB Live'}</span>
             </div>
 
             {user && (
@@ -715,9 +753,10 @@ function HippocampusShell() {
                   refreshWorkspaceData();
                   setTelemetryDrawerOpen(true);
                 }}
-                className="hidden md:inline-flex rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-white/[0.16] hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Observability &amp; Security
+                <Activity className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <span className="hidden sm:inline">Telemetry</span>
               </button>
             )}
 
@@ -726,44 +765,44 @@ function HippocampusShell() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('sources')}
-                  className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex h-8 items-center rounded-lg bg-white px-3.5 text-xs font-medium text-black transition-colors hover:bg-zinc-200 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Ingest Document
+                  Ingest Doc
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => setActiveTab('playground')}
-                  className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex h-8 items-center rounded-lg bg-white px-3.5 text-xs font-medium text-black transition-colors hover:bg-zinc-200 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Test in Playground
+                  Playground
                 </button>
               )
             ) : (
               <button
                 type="button"
                 onClick={signInWithGoogle}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3.5 text-xs font-medium text-black transition-colors hover:bg-zinc-200 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <LogIn className="h-3.5 w-3.5" />
+                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
                 Sign In
               </button>
             )}
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-6 py-8 space-y-6">
+        <main className="mx-auto w-full max-w-7xl min-w-0 flex-1 px-4 sm:px-6 py-7 space-y-6">
           <div className="space-y-1">
-            <h1 className="font-display text-2xl font-bold tracking-tight text-white">
+            <h1 className="font-display text-2xl font-semibold tracking-[-0.02em] text-white">
               {currentHeader.title}
             </h1>
-            <p className="text-xs sm:text-sm text-slate-400">
+            <p className="text-xs sm:text-sm text-zinc-400">
               {currentHeader.subtitle}
             </p>
           </div>
 
           {(apiError || authError) && (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-center justify-between gap-3">
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
               <span>{apiError || authError}</span>
               <button
                 type="button"
@@ -779,58 +818,55 @@ function HippocampusShell() {
           )}
 
           {!user ? (
-            <section className="rounded-2xl border border-slate-800 bg-slate-900/50 p-8 sm:p-10">
-              <div className="mx-auto max-w-2xl space-y-6 text-center">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-                  <Shield className="h-6 w-6" />
+            /* Centered Obsidian Sign-In Gate with Ambient Glow */
+            <section className="relative flex items-center justify-center py-10 sm:py-16">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-[380px] w-[560px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,255,255,0.07)_0%,rgba(16,185,129,0.05)_42%,transparent_72%)] blur-3xl"
+              />
+              <div className="relative obsidian-card w-full max-w-lg rounded-2xl p-8 sm:p-10 text-center space-y-6">
+                <div className="space-y-3">
+                  <p className="font-display text-xl font-bold tracking-tight text-white">
+                    Hippocampus
+                  </p>
+                  <div className="mx-auto inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 font-mono text-[11px] text-zinc-400">
+                    <Shield className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                    <span>Pre-Retrieval RBAC Gate</span>
+                  </div>
                 </div>
+
                 <div className="space-y-2">
-                  <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
-                    Sign in to enter the Hippocampus Console
+                  <h2 className="font-display text-xl font-semibold tracking-tight text-white">
+                    Sign in to enter the workspace
                   </h2>
-                  <p className="text-sm leading-relaxed text-slate-300">
-                    Protected workspace APIs require verified Firebase authentication. Sign in to load your RBAC-scoped knowledge base, hybrid RAG playground, and engineering onboarding track.
+                  <p className="text-sm leading-relaxed text-zinc-400">
+                    Protected workspace APIs require verified Firebase authentication. Basic login requests identity only—Drive scopes are requested incrementally if you connect Docs sync.
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <div className="flex flex-col gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={signInWithGoogle}
-                    className="inline-flex items-center gap-2 rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-white px-5 text-sm font-medium text-black transition-colors hover:bg-zinc-200 whitespace-nowrap cursor-pointer"
                   >
-                    <LogIn className="h-4 w-4" />
+                    <LogIn className="h-4 w-4" aria-hidden="true" />
                     Sign In with Google
                   </button>
                   <button
                     type="button"
                     onClick={() => setMode('landing')}
-                    className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-5 py-2.5 text-sm font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-5 text-xs font-medium text-zinc-300 transition-colors hover:border-white/[0.16] hover:text-white whitespace-nowrap cursor-pointer"
                   >
-                    <ArrowLeft className="h-4 w-4" />
+                    <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                     Back to Overview
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 pt-6 border-t border-slate-800 sm:grid-cols-3 text-left text-xs">
-                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
-                    <p className="font-semibold text-white">Pre-Retrieval RBAC</p>
-                    <p className="text-slate-400">
-                      Every document chunk and query log is filtered by your verified Engineer, Manager, or Admin tier before synthesis.
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
-                    <p className="font-semibold text-white">Hybrid RRF + Gate</p>
-                    <p className="text-slate-400">
-                      Combines dense vector search and Okapi BM25 with an abstention gate that refuses out-of-domain questions.
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
-                    <p className="font-semibold text-white">Incremental Drive Auth</p>
-                    <p className="text-slate-400">
-                      Basic login requests identity only; Google Drive scopes are requested later only if you connect Docs sync.
-                    </p>
-                  </div>
+                <div className="grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-5 font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                  <span>Engineer</span>
+                  <span>Manager</span>
+                  <span>Admin</span>
                 </div>
               </div>
             </section>
@@ -888,6 +924,7 @@ function HippocampusShell() {
               {activeTab === 'playground' && (
                 <PlaygroundPanel
                   initialQuery={playgroundPrompt}
+                  activeRole={activeRole}
                   onClearInitialQuery={() => setPlaygroundPrompt(null)}
                   onSendQuery={handleSendPlaygroundQuery}
                   onConfirmTool={handleConfirmToolExecution}

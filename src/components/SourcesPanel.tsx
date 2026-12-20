@@ -66,7 +66,7 @@ export function SourcesPanel({
         setContent(text);
         setFeedback({
           type: 'success',
-          text: `Loaded "${file.name}" (${text.length.toLocaleString()} chars). Click "Chunk & Index Document" to generate embeddings.`,
+          text: `Loaded "${file.name}" (${text.length.toLocaleString()} chars). Click "Chunk & Index Document" to embed.`,
         });
       } catch {
         setFeedback({
@@ -83,18 +83,14 @@ export function SourcesPanel({
       e.preventDefault();
       setIsDragging(false);
       const file = e.dataTransfer.files?.[0];
-      if (file) {
-        await handleFileRead(file);
-      }
+      if (file) await handleFileRead(file);
     },
     [handleFileRead]
   );
 
   const handleFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      await handleFileRead(file);
-    }
+    if (file) await handleFileRead(file);
     e.target.value = '';
   };
 
@@ -103,7 +99,7 @@ export function SourcesPanel({
     if (!canIngest) {
       setFeedback({
         type: 'error',
-        text: 'RBAC Policy: Engineer role has read-only access. Switch to Manager or Admin to ingest documents.',
+        text: 'RBAC Policy: Engineer role has read-only access. Manager or Admin required to ingest.',
       });
       return;
     }
@@ -130,7 +126,7 @@ export function SourcesPanel({
       setContent('');
       setFeedback({
         type: 'success',
-        text: `Document indexed under [${accessLevel}] RBAC tier and stored in PostgreSQL.`,
+        text: `Document indexed under [${accessLevel}] tier and persisted to PostgreSQL.`,
       });
     } catch (err: unknown) {
       setFeedback({
@@ -152,10 +148,7 @@ export function SourcesPanel({
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Failed to delete document.',
+        text: err instanceof Error ? err.message : 'Failed to delete document.',
       });
     }
   };
@@ -170,43 +163,50 @@ export function SourcesPanel({
   });
 
   const formatSourceLabel = (type: string) => {
-    if (type === 'github') return 'GitHub Repo';
-    if (type === 'gdrive') return 'Google Drive';
-    if (type === 'url') return 'URL Crawl';
-    if (type === 'slack') return 'Slack Thread';
-    return 'File Upload';
+    if (type === 'github') return 'GitHub';
+    if (type === 'gdrive') return 'Drive';
+    if (type === 'url') return 'URL';
+    if (type === 'slack') return 'Slack';
+    return 'File';
   };
 
+  const rbacBadgeClass = (tier: RbacRole) =>
+    tier === 'Admin'
+      ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+      : tier === 'Manager'
+        ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400';
+
   return (
-    <div className="space-y-8">
-      {/* RBAC Visibility Notice */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/40 px-5 py-3 text-xs">
-        <div className="flex items-center gap-2 text-slate-300">
-          <Lock className="h-3.5 w-3.5 text-emerald-400" />
-          <span>
-            Active RBAC Clearance:{' '}
-            <strong className="font-mono text-white">{activeRole}</strong>
+    <div className="space-y-6">
+      {/* RBAC Clearance Bar */}
+      <div className="obsidian-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-5 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-zinc-300">
+          <Lock className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+          <span>Clearance:</span>
+          <span className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${rbacBadgeClass(activeRole)}`}>
+            {activeRole}
           </span>
-          <span aria-hidden="true">·</span>
-          <span className="text-slate-400">
+          <span className="text-zinc-600" aria-hidden="true">·</span>
+          <span className="text-zinc-400">
             {activeRole === 'Admin'
-              ? 'Full visibility (Engineer, Manager & Admin tiers) + Ingestion & Deletion privileges'
+              ? 'Full visibility, ingestion & deletion enabled'
               : activeRole === 'Manager'
-                ? 'Manager visibility (Engineer & Manager tiers) + Ingestion privileges (Admin docs hidden)'
-                : 'Engineer visibility (Engineer tier only) · Read-only source access'}
+                ? 'Engineer + Manager tiers · Ingestion enabled'
+                : 'Engineer tier only · Read-only access'}
           </span>
         </div>
       </div>
 
-      {/* Ingestion Form & Drag-and-Drop Zone */}
+      {/* Ingestion Grid */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-5 flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/50 p-6">
-          <div className="space-y-2">
-            <h2 className="font-display text-base font-semibold text-white">
+        <div className="obsidian-card lg:col-span-5 flex flex-col justify-between rounded-xl p-6">
+          <div className="space-y-1.5">
+            <h2 className="font-display text-sm font-semibold text-white">
               Upload Runbook File
             </h2>
-            <p className="text-xs leading-relaxed text-slate-400">
-              Drag and drop Markdown (<code>.md</code>), Plain Text (<code>.txt</code>), or HTML documentation files to populate the ingestion editor automatically.
+            <p className="text-xs leading-relaxed text-zinc-400">
+              Drop Markdown, Plain Text, or HTML runbooks to populate the ingestion editor.
             </p>
           </div>
 
@@ -220,18 +220,18 @@ export function SourcesPanel({
               setIsDragging(false);
             }}
             onDrop={handleDrop}
-            className={`relative my-4 flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
+            className={`relative my-4 flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-10 text-center transition-colors ${
               isDragging
                 ? 'border-emerald-400 bg-emerald-500/10'
-                : 'border-slate-700 hover:border-slate-500 bg-slate-950/60'
+                : 'border-white/[0.14] bg-[#060608] hover:border-white/[0.26]'
             }`}
           >
-            <UploadCloud className="mb-3 h-7 w-7 text-emerald-400" />
+            <UploadCloud className="mb-3 h-7 w-7 text-zinc-400" aria-hidden="true" />
             <p className="text-xs font-medium text-white">
-              Drop .md, .txt, or .html runbook here, or click to browse
+              Drop .md, .txt, or .html file here, or click to browse
             </p>
-            <p className="mt-1 text-[11px] text-slate-400">
-              Automatically chunks text into 900-character segments with 140-char overlap
+            <p className="mt-1 font-mono text-[11px] text-zinc-500">
+              900-char segments · 140-char overlap
             </p>
             <input
               type="file"
@@ -241,25 +241,20 @@ export function SourcesPanel({
             />
           </div>
 
-          <div className="text-xs text-slate-400">
-            <span>Embedding Model: gemini-embedding-2</span>
-            <span className="mx-2" aria-hidden="true">
-              ·
-            </span>
-            <span>Storage: PostgreSQL + RBAC Policy</span>
-          </div>
+          <p className="font-mono text-[11px] text-zinc-500">
+            gemini-embedding-2 · PostgreSQL pgvector
+          </p>
         </div>
 
         <form
           onSubmit={handleSubmit}
-          className="lg:col-span-7 rounded-xl border border-slate-800 bg-slate-900/50 p-6 space-y-4"
+          className="obsidian-card lg:col-span-7 rounded-xl p-6 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-base font-semibold text-white">
+            <h2 className="font-display text-sm font-semibold text-white">
               Ingest New Knowledge Source
             </h2>
-            {/* Segmented Source Type Selector */}
-            <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-1">
+            <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#060608] p-0.5">
               {(['file', 'url', 'slack'] as const).map((type) => (
                 <button
                   key={type}
@@ -267,23 +262,19 @@ export function SourcesPanel({
                   onClick={() => setSourceType(type)}
                   className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     sourceType === type
-                      ? 'bg-emerald-500 text-slate-950 font-semibold'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-white text-black'
+                      : 'text-zinc-400 hover:text-white'
                   }`}
                 >
-                  {type === 'file'
-                    ? 'File / Runbook'
-                    : type === 'url'
-                      ? 'Internal URL'
-                      : 'Slack Channel'}
+                  {type === 'file' ? 'File' : type === 'url' ? 'URL' : 'Slack'}
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
                 Document Title
               </label>
               <input
@@ -292,12 +283,12 @@ export function SourcesPanel({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g. K8s Incident Rollback"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#060608] px-3 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-white/30"
               />
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Source Reference (Optional)
+            <div className="space-y-1">
+              <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                Source Reference
               </label>
               <input
                 type="text"
@@ -310,27 +301,26 @@ export function SourcesPanel({
                       ? 'slack://#eng-incidents'
                       : 'docs://ops/k8s.md'
                 }
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#060608] px-3 font-mono text-xs text-white placeholder:text-zinc-500 outline-none focus:border-white/30"
               />
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+            <div className="sm:col-span-2 space-y-1">
+              <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
                 RBAC Classification Tier
               </label>
-              <div className="inline-flex w-full sm:w-auto rounded-lg border border-slate-700 bg-slate-950 p-1">
+              <div className="inline-flex w-full sm:w-auto rounded-lg border border-white/[0.08] bg-[#060608] p-0.5">
                 {(['Engineer', 'Manager', 'Admin'] as const).map((tier) => {
-                  const disabledTier =
-                    tier === 'Admin' && activeRole !== 'Admin';
+                  const disabledTier = tier === 'Admin' && activeRole !== 'Admin';
                   return (
                     <button
                       key={tier}
                       type="button"
                       disabled={disabledTier}
                       onClick={() => setAccessLevel(tier)}
-                      className={`flex-1 sm:flex-none rounded px-3.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+                      className={`flex-1 sm:flex-none rounded-md px-3.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
                         accessLevel === tier
-                          ? 'bg-slate-800 text-emerald-400 font-semibold'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'bg-white/[0.12] text-white'
+                          : 'text-zinc-400 hover:text-white'
                       }`}
                     >
                       {tier}
@@ -341,17 +331,17 @@ export function SourcesPanel({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Documentation Content (Markdown or Plain Text)
+          <div className="space-y-1">
+            <label className="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+              Documentation Content
             </label>
             <textarea
               rows={5}
               required
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="Paste engineering onboarding steps, CLI commands, SAML configuration, or architecture runbooks here..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none font-mono"
+              placeholder="Paste engineering onboarding steps, CLI commands, or runbooks..."
+              className="w-full rounded-lg border border-white/[0.1] bg-[#060608] px-3 py-2 font-mono text-xs text-white placeholder:text-zinc-500 outline-none focus:border-white/30"
             />
           </div>
 
@@ -359,115 +349,110 @@ export function SourcesPanel({
             {feedback ? (
               <p
                 className={`text-xs ${
-                  feedback.type === 'success'
-                    ? 'text-emerald-400'
-                    : 'text-red-400'
+                  feedback.type === 'success' ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
                 {feedback.text}
               </p>
             ) : (
-              <span className="text-xs text-slate-400">
+              <span className="text-xs text-zinc-500">
                 {canIngest
-                  ? 'Chunks are immediately searchable by roles authorized for the selected classification tier.'
-                  : 'Read-only mode active for Engineer role. Ask an Admin to grant Manager or Admin clearance to ingest documents.'}
+                  ? 'Chunks are immediately searchable within their authorized tier.'
+                  : 'Read-only mode active for Engineer role.'}
               </span>
             )}
 
             <button
               type="submit"
               disabled={submitting || !canIngest}
-              className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-4 text-xs font-medium text-black transition-colors hover:bg-zinc-200 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
-              {submitting
-                ? 'Embedding & Indexing...'
-                : 'Chunk & Index Document'}
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              {submitting ? 'Indexing...' : 'Chunk & Index Document'}
             </button>
           </div>
         </form>
       </div>
 
-      {/* Indexed Knowledge Base Table */}
+      {/* High-Density Knowledge Base Table */}
       <div className="space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="font-display text-base font-semibold text-white">
-              Authorized Knowledge Base ({filteredDocs.length} sources visible to{' '}
-              {activeRole})
+            <h2 className="font-display text-base font-semibold tracking-tight text-white">
+              Authorized Knowledge Base ({filteredDocs.length})
             </h2>
-            <p className="text-xs text-slate-400">
-              Click any document row to inspect its indexed content excerpt and RBAC classification tier.
+            <p className="text-xs text-zinc-400">
+              Click any row to inspect indexed excerpt and tier classification.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" aria-hidden="true" />
               <input
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search indexed docs..."
-                className="rounded-lg border border-slate-800 bg-slate-900 pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                placeholder="Search docs..."
+                className="h-8 rounded-lg border border-white/[0.08] bg-[#0C0C0F] pl-8 pr-3 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-white/25"
               />
             </div>
 
-            <div className="inline-flex flex-wrap rounded-lg border border-slate-800 bg-slate-900 p-1">
-              {(
-                ['all', 'github', 'gdrive', 'file', 'url', 'slack'] as const
-              ).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setFilterType(tab)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    filterType === tab
-                      ? 'bg-slate-800 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {tab === 'all'
-                    ? 'All'
-                    : tab === 'github'
-                      ? 'GitHub'
-                      : tab === 'gdrive'
-                        ? 'Google Drive'
-                        : tab === 'file'
-                          ? 'Files'
-                          : tab === 'url'
-                            ? 'URLs'
-                            : 'Slack'}
-                </button>
-              ))}
+            <div className="inline-flex flex-wrap rounded-lg border border-white/[0.08] bg-[#0C0C0F] p-0.5">
+              {(['all', 'github', 'gdrive', 'file', 'url', 'slack'] as const).map(
+                (tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setFilterType(tab)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      filterType === tab
+                        ? 'bg-white/[0.1] text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {tab === 'all'
+                      ? 'All'
+                      : tab === 'github'
+                        ? 'GitHub'
+                        : tab === 'gdrive'
+                          ? 'Drive'
+                          : tab === 'file'
+                            ? 'Files'
+                            : tab === 'url'
+                              ? 'URLs'
+                              : 'Slack'}
+                  </button>
+                )
+              )}
             </div>
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/40">
-          <table className="w-full min-w-[740px] text-left">
+        <div className="obsidian-card overflow-x-auto rounded-xl">
+          <table className="w-full min-w-[760px] text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-800 bg-slate-900/80 text-xs font-medium text-slate-400">
-                <th className="px-4 py-3">Document Title</th>
-                <th className="px-4 py-3">Source Type</th>
-                <th className="px-4 py-3">RBAC Tier</th>
-                <th className="px-4 py-3 text-right">Vector Chunks</th>
-                <th className="px-4 py-3">Ingestion State</th>
-                <th className="px-4 py-3 text-right">Date Indexed</th>
-                <th className="px-4 py-3 text-right">Action</th>
+              <tr className="border-b border-white/[0.06] bg-[#08080A] font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                <th className="px-4 py-3 font-medium">Document</th>
+                <th className="px-4 py-3 font-medium">Source</th>
+                <th className="px-4 py-3 font-medium">RBAC Tier</th>
+                <th className="px-4 py-3 text-right font-medium">Chunks</th>
+                <th className="px-4 py-3 font-medium">Status</th>
+                <th className="px-4 py-3 text-right font-medium">Indexed</th>
+                <th className="px-4 py-3 text-right font-medium">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/80 text-xs">
+            <tbody className="divide-y divide-white/[0.06]">
               {loading && documents.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                  <td colSpan={7} className="px-4 py-8 text-center text-xs text-zinc-500">
                     Loading indexed documents from PostgreSQL...
                   </td>
                 </tr>
               ) : filteredDocs.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                    No matching knowledge sources found for {activeRole} clearance.
+                  <td colSpan={7} className="px-4 py-8 text-center text-xs text-zinc-500">
+                    No matching knowledge sources for {activeRole} clearance.
                   </td>
                 </tr>
               ) : (
@@ -477,44 +462,36 @@ export function SourcesPanel({
                   return (
                     <React.Fragment key={doc.id}>
                       <tr
-                        onClick={() =>
-                          setExpandedDocId(isExpanded ? null : doc.id)
-                        }
-                        className="cursor-pointer transition-colors hover:bg-slate-800/40"
+                        onClick={() => setExpandedDocId(isExpanded ? null : doc.id)}
+                        className="cursor-pointer transition-colors hover:bg-white/[0.03]"
                       >
-                        <td className="px-4 py-3 font-medium text-white">
+                        <td className="px-4 py-3 font-medium text-zinc-100">
                           <div className="flex min-w-0 items-center gap-2.5">
                             {doc.sourceType === 'url' ? (
-                              <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                              <Globe className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                             ) : doc.sourceType === 'slack' ? (
-                              <MessageSquare className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                              <MessageSquare className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                             ) : (
-                              <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                              <FileText className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                             )}
                             <span className="truncate max-w-[260px]">{doc.title}</span>
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-slate-300">
+                        <td className="px-4 py-3 text-xs text-zinc-400">
                           {formatSourceLabel(doc.sourceType)}
                         </td>
-                        <td
-                          className={`px-4 py-3 font-mono ${
-                            tier === 'Admin'
-                              ? 'text-amber-400'
-                              : tier === 'Manager'
-                                ? 'text-sky-400'
-                                : 'text-emerald-400'
-                          }`}
-                        >
-                          {tier}
+                        <td className="px-4 py-3">
+                          <span className={`inline-flex rounded-full border px-2 py-0.5 font-mono text-[11px] ${rbacBadgeClass(tier)}`}>
+                            {tier}
+                          </span>
                         </td>
-                        <td className="px-4 py-3 text-right font-mono text-slate-200 tabular-nums">
+                        <td className="px-4 py-3 text-right font-mono text-xs text-zinc-200 tabular-nums">
                           {doc.chunkCount}
                         </td>
-                        <td className="px-4 py-3 text-emerald-400">
+                        <td className="px-4 py-3 font-mono text-xs text-emerald-400">
                           {doc.status}
                         </td>
-                        <td className="px-4 py-3 text-right font-mono text-slate-400 tabular-nums">
+                        <td className="px-4 py-3 text-right font-mono text-xs text-zinc-500 tabular-nums">
                           {new Date(doc.createdAt).toLocaleDateString('en-US', {
                             month: 'short',
                             day: 'numeric',
@@ -535,26 +512,23 @@ export function SourcesPanel({
                             }
                             onClick={() => handleDeleteClick(doc.id)}
                             aria-label={`Delete ${doc.title}`}
-                            className="inline-flex items-center gap-1 rounded px-2 py-1 text-slate-400 transition-colors hover:bg-red-500/10 hover:text-red-400 disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-zinc-500 transition-colors hover:bg-rose-500/10 hover:text-rose-400 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Remove</span>
                           </button>
                         </td>
                       </tr>
                       {isExpanded && (
-                        <tr className="bg-slate-950/80">
+                        <tr className="bg-[#060608]">
                           <td colSpan={7} className="px-6 py-4 space-y-2">
-                            <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-zinc-500">
                               <span>
-                                Source URI: {doc.sourceUrl || 'Internal Upload'} ·
-                                Required Clearance: {tier}
+                                Source: {doc.sourceUrl || 'Internal Upload'} · Tier: {tier}
                               </span>
-                              <span>
-                                {doc.chunkCount} semantic vector chunk(s) stored
-                              </span>
+                              <span>{doc.chunkCount} chunk(s) stored</span>
                             </div>
-                            <pre className="whitespace-pre-wrap rounded-lg border border-slate-800 bg-slate-900/90 p-3 font-mono text-xs text-slate-200">
+                            <pre className="whitespace-pre-wrap rounded-lg border border-white/[0.06] bg-[#0C0C0F] p-3 font-mono text-xs text-zinc-300">
                               {doc.contentPreview}
                               {doc.contentPreview.length >= 240 ? '...' : ''}
                             </pre>
